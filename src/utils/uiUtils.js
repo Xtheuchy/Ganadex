@@ -9,6 +9,7 @@ import { Platform } from 'react-native';
 export const configurarNavegacionSistema = async () => {
     if (Platform.OS === 'android') {
         try {
+            await NavigationBar.setBackgroundColorAsync("#F8FAFC");
             await NavigationBar.setButtonStyleAsync("dark");
             await NavigationBar.setVisibilityAsync("visible");
         } catch (error) {

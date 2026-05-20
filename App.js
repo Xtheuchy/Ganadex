@@ -165,7 +165,7 @@ function SplashScreen() {
         <Animated.Image
           source={iconApp}
           style={[styles.logo, { transform: [{ scale }] }]}
-          resizeMode="contain"
+          resizeMode="cover"
         />
 
         {/* Textos con Fade In */}
