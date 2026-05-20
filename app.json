@@ -1,29 +1,52 @@
 {
   "expo": {
-    "name": "ganaderia",
-    "slug": "ganaderia",
+    "name": "Ganadex",
+    "slug": "ganadex",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/icon-app.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "splash": {
-      "image": "./assets/splash-icon.png",
+      "image": "./assets/icon-app.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#F8FAFC"
+    },
+    "notification": {
+      "icon": "./assets/icon-app.png",
+      "color": "#0F1323"
     },
     "ios": {
       "supportsTablet": true
     },
     "android": {
+      "package": "com.xtheuchyx.ganadex",
+      "permissions": [
+        "CAMERA",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE"
+      ],
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "foregroundImage": "./assets/icon-app.png",
+        "backgroundColor": "#0F1323"
       },
-      "edgeToEdgeEnabled": true
+      "navigationBar": {
+        "backgroundColor": "#F8FAFC",
+        "barStyle": "dark-content",
+        "visible": "always"
+      },
+      "edgeToEdgeEnabled": false
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/icon-app.png"
+    },
+    "plugins": [
+      "expo-sqlite"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "0cbdec1e-929f-484b-ac02-240841c9c619"
+      }
     }
   }
 }
