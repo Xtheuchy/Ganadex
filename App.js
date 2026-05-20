@@ -95,7 +95,7 @@ export default function App() {
 
   return (
     <SafeAreaProvider>
-      <StatusBar style="dark" backgroundColor="#F8FAFC" translucent={false} />
+      <StatusBar style="dark" translucent={true} />
 
       {dbError ? (
         <View style={{ flex: 1, backgroundColor: '#F8FAFC', justifyContent: 'center', alignItems: 'center', padding: 20 }}>

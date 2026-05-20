@@ -35,13 +35,18 @@
         "barStyle": "dark-content",
         "visible": "always"
       },
-      "edgeToEdgeEnabled": false
+      "edgeToEdgeEnabled": true
     },
     "web": {
       "favicon": "./assets/icon-app.png"
     },
     "plugins": [
       "expo-sqlite"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "8fc61fa1-9289-468d-a5ea-fd279db583ea"
+      }
+    }
   }
 }
