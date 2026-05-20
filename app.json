@@ -28,7 +28,7 @@
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon-app.png",
-        "backgroundColor": "#0F1323"
+        "backgroundColor": "#F8FAFC"
       },
       "navigationBar": {
         "backgroundColor": "#F8FAFC",
