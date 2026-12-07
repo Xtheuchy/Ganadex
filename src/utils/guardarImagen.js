@@ -30,11 +30,13 @@ export const guardarImagenApp = async (uriTemp) => {
 
 // Función para eliminar imagen del almacenamiento interno
 export const eliminarImagenApp = async (uri) => {
-  if (!uri) return;
+  if (!uri || !uri.startsWith('file://')) return;
 
   try {
+    const isInternal = uri.startsWith(Paths.cache.uri) || uri.startsWith(Paths.document.uri);
+    if (!isInternal) return;
+
     const archivo = new File(uri);
-    
     // En la nueva API, 'exists' es una propiedad, no un método
     if (archivo.exists) {
       await archivo.delete();

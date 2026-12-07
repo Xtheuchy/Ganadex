@@ -59,6 +59,7 @@ Es la radiografía completa de un solo animal, donde se registra toda su vida pr
 * **Cálculo de Edad y Etapa de Desarrollo:** Procesa la fecha de nacimiento y muestra de forma interactiva la edad detallada (años/meses) y la etapa actual (**Cría**, **Joven**, **Adulto**) en una barra de progreso visual.
 * **Control de Peso e Historial de Crecimiento:**
   * Registra pesajes con fecha y observaciones.
+  * Cuenta con validaciones avanzadas: límite físico superior de `2000 kg` para evitar errores tipográficos y restricción a **un único registro de peso por animal por día**.
   * Calcula de manera automatizada la **GDP (Ganancia Diaria de Peso)** en `kg/día` comparando la diferencia de peso y días transcurridos con el registro anterior. Muestra un badge indicador verde (ganancia) o rojo (pérdida).
   * Permite borrar pesajes incorrectos en cualquier momento.
 * **Árbol Genealógico Navegable:** Muestra tarjetas interactivas del Padre y la Madre. Al tocarlos, el usuario es redirigido directamente a la ficha individual del progenitor correspondiente, facilitando el rastreo de líneas de sangre.
@@ -66,7 +67,11 @@ Es la radiografía completa de un solo animal, donde se registra toda su vida pr
   * Despliega la lista cronológica de gestaciones indicando su estado (*Pendiente, Confirmado, Finalizado, Rechazado*).
   * Permite registrar inseminaciones o montas, confirmarlas tras la palpación, o registrar abortos/rechazos.
   * Control del parto y creación automatizada de la cría (el parto da de alta al nuevo animal en la base de datos heredando la raza de la madre, el padre asociado y el tipo de especie).
-* **Historial Clínico Independiente:** Lista de vacunas, desparasitaciones, enfermedades sufridas y tratamientos con sus respectivas fechas y notas clínicas.
+* **Historial Clínico e Interactivo de Tratamientos:**
+  * Permite visualizar la lista de vacunas, desparasitaciones, enfermedades y tratamientos médicos.
+  * **Tarjetas de Tratamiento Interactivas:** Cada tarjeta muestra en tiempo real el progreso de dosis (completadas / totales) y una barra de progreso visual con el estado de la próxima dosis (ej: "Hoy", "Atrasada" con su fecha, o "Finalizado").
+  * **Modal Detalle del Tratamiento:** Al presionar un tratamiento, se abre un modal interactivo con una **Línea de Tiempo (Timeline)** detallada de todas las dosis programadas. Las aplicadas se marcan en verde, las pendientes en naranja/gris, y las omitidas en rojo.
+  * **Control de Aplicación de Dosis y Suspensión:** Los ganaderos pueden marcar una dosis pendiente como aplicada el día que le corresponda directamente desde la línea de tiempo. Se implementa una **restricción estricta de fecha** que impide aplicar dosis programadas para fechas futuras. También permite suspender un tratamiento completo, lo que cancela automáticamente las dosis restantes.
 
 ---
 
@@ -80,6 +85,9 @@ Diseñado para facilitar la aplicación de campañas sanitarias en toda la granj
   * Define la **Dosis por aplicación** y la **Frecuencia/Intervalo** (Diario, Cada 2 días, o Personalizado en cantidad de días).
   * Establece la **Fecha de Inicio** y la **Fecha Final** del tratamiento.
   * Al guardar, la base de datos genera de forma automática un calendario de dosis individuales en la tabla `tratamientos_dosis`. Cada dosis programada se mostrará en el dashboard de la pantalla de inicio el día que le corresponda ser aplicada.
+  * **Detalle Interactivo e Historial (Timeline):** Al igual que en la ficha individual, los tratamientos en el panel de Sanidad se gestionan a través de un modal con línea de tiempo cronológica que permite la aplicación diaria controlada de dosis y la suspensión total del tratamiento.
+* **Paginación y Alto Rendimiento:**
+  * El listado de tratamientos activos y pasados está optimizado con paginación diferida en memoria mediante `FlatList` (de 10 en 10), garantizando fluidez en la navegación incluso con cientos de tratamientos históricos.
 
 ---
 
@@ -93,12 +101,15 @@ Un panel dedicado a optimizar los nacimientos y controlar el estado de celo o pr
   * Ofrece un acceso directo al formulario para registrar el parto.
 * **Pestaña de Hembras Vacías:**
   * Muestra un catálogo inteligente con las hembras adultas que se encuentran "vacías" (es decir, que no están gestando y están activas).
+  * **Filtro de Edad Avanzado:** Para optimizar la visualización y ajustarse al ciclo reproductivo, solo se muestran hembras de cada especie que tengan **más de 6 meses de edad**.
   * Facilita la detección de vientres improductivos y cuenta con un botón directo para registrar un servicio (preñez) para ese animal rápidamente.
 
 ---
 
 ### 6. 💰 Módulo de Finanzas (Contabilidad Ganadera)
 Lleva un registro de los flujos de dinero asociados a las operaciones de la granja:
+* **Visualización con Paginación de Alto Rendimiento:**
+  * Listado de transacciones optimizado mediante un componente `FlatList` con paginación local en memoria (de 15 en 15) que se adapta al desplazamiento (scroll) del usuario, reduciendo el uso de recursos y mejorando el tiempo de carga.
 * **Ingresos y Egresos:**
   * Permite registrar entradas y salidas de capital especificando fecha, monto en soles (S/.) y descripción.
 * **Categorización Específica (Razones Financieras):**
@@ -118,14 +129,15 @@ Lleva un registro de los flujos de dinero asociados a las operaciones de la gran
 ---
 
 ### 8. 🔔 Sistema de Notificaciones Locales (Push Notifications)
-La aplicación cuenta con un módulo automatizado de recordatorios locales utilizando `expo-notifications`:
+La aplicación cuenta con un módulo de notificaciones push offline (`expo-notifications`) para alertar al ganadero sobre eventos críticos sin necesidad de abrir la aplicación:
 * **Permisos Automáticos:** Al iniciar la app, se solicitan permisos de notificaciones al usuario y se configura un canal prioritario en dispositivos Android (con patrones de vibración y luces).
-* **Recordatorios de Partos:**
-  * Alarma programada a las **8:00 AM** en hitos específicos: **7 días**, **3 días** y **1 día** antes de la fecha estimada del parto de cualquier hembra gestante.
-  * Alerta inmediata tipo *urgencia* si la fecha estimada de parto es hoy o mañana.
-* **Recordatorios de Tratamientos:**
-  * Alarma doble a las **8:00 AM** y **4:00 PM** para recordar la aplicación de dosis programadas pendientes de hoy o con retraso.
-* **Reprogramación Dinámica:** Cada vez que el usuario agenda un tratamiento nuevo o marca una dosis como completada, el sistema automáticamente cancela las notificaciones anteriores y reprograma las pendientes para optimizar los recursos del dispositivo y evitar falsas alertas.
+* **Recordatorios de Partos Anticipados (Ilimitados en el Futuro):**
+  * Programa automáticamente alarmas a las **8:00 AM** en hitos específicos: **7 días**, **3 días** y **1 día** antes de la fecha estimada de parto para **todas las gestaciones activas**, sin importar lo lejanas que estén en el futuro.
+  * Esto asegura que las alarmas suenen a tiempo en el teléfono incluso si el ganadero no abre la aplicación durante semanas.
+* **Recordatorios de Tratamientos Planificados (7 días):**
+  * Calcula y agenda en el sistema operativo del teléfono con antelación las alertas acústicas y visuales para los próximos **7 días** de tomas a las **8:00 AM** y **4:00 PM** de todas las dosis pendientes.
+  * Garantiza la emisión de alertas puntuales aunque la aplicación permanezca cerrada durante la semana.
+* **Reprogramación Dinámica:** Cada vez que el usuario agenda un tratamiento nuevo, registra un parto, o marca una dosis como completada, el sistema de forma inteligente cancela todas las alarmas previas programadas en el dispositivo y regenera la agenda de alarmas actualizadas para optimizar la batería y memoria del teléfono.
 
 ---
 

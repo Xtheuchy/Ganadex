@@ -1,13 +1,16 @@
-import { View, Text, TextInput, Pressable, StyleSheet, Alert, Image, ScrollView, Linking } from 'react-native';
+import { View, Text, TextInput, Pressable, StyleSheet, Alert, Image, ScrollView, Linking, DeviceEventEmitter } from 'react-native';
 import { FontAwesome } from '@expo/vector-icons';
 import { useState, useEffect } from 'react';
 import { configService } from '../services/configService';
 import ImagePickerModal from '../components/ImagePickerModal';
+import GestionBackup from '../components/Configuracion/GestionBackup';
+import { File, Paths } from 'expo-file-system';
 
 const Configuracion = ({ navigation }) => {
     
     const [nombreGranja, setNombreGranja] = useState('');
     const [imagenGranja, setImagenGranja] = useState(null);
+    const [imagenOriginal, setImagenOriginal] = useState(null);
     const [cargando, setCargando] = useState(false);
     const [modalImagenVisible, setModalImagenVisible] = useState(false);
 
@@ -22,7 +25,10 @@ const Configuracion = ({ navigation }) => {
                 configService.obtenerConfiguracion('IMAGEN_GRANJA')
             ]);
             if (nombre) setNombreGranja(nombre);
-            if (imagen) setImagenGranja(imagen);
+            if (imagen) {
+                setImagenGranja(imagen);
+                setImagenOriginal(imagen);
+            }
         } catch (error) {
             console.log(error);
         }
@@ -40,10 +46,30 @@ const Configuracion = ({ navigation }) => {
 
         setCargando(true);
         try {
+            // Eliminar archivo físico anterior si cambió o se borró, y era un archivo interno de la app (caché o documentos)
+            if (imagenOriginal && imagenOriginal !== imagenGranja && imagenOriginal.startsWith('file://')) {
+                const isInternalFile = imagenOriginal.startsWith(Paths.cache.uri) || imagenOriginal.startsWith(Paths.document.uri);
+                if (isInternalFile) {
+                    try {
+                        const oldFile = new File(imagenOriginal);
+                        if (oldFile.exists) {
+                            await oldFile.delete();
+                        }
+                    } catch (e) {
+                        console.log("No se pudo eliminar el archivo físico del logo anterior:", e);
+                    }
+                }
+            }
+
             await Promise.all([
                 configService.guardarConfiguracion('NOMBRE_GRANJA', nombreGranja.trim()),
-                imagenGranja ? configService.guardarConfiguracion('IMAGEN_GRANJA', imagenGranja) : Promise.resolve()
+                imagenGranja ? configService.guardarConfiguracion('IMAGEN_GRANJA', imagenGranja) : configService.eliminarConfiguracion('IMAGEN_GRANJA')
             ]);
+
+            setImagenOriginal(imagenGranja);
+            
+            // Notificar a toda la app que la configuración ha cambiado
+            DeviceEventEmitter.emit('CONFIG_CHANGED');
 
             Alert.alert('Éxito', 'Configuración guardada correctamente', [
                 { text: 'OK', onPress: () => navigation.goBack() }
@@ -120,6 +146,9 @@ const Configuracion = ({ navigation }) => {
                         {cargando ? 'Guardando...' : 'Guardar Cambios'}
                     </Text>
                 </Pressable>
+
+                {/* Copia de Seguridad */}
+                <GestionBackup />
 
                 {/* Sección Creador */}
                 <View style={styles.seccionCreador}>

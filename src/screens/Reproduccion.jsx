@@ -1,5 +1,5 @@
-import React, { useState, useCallback, useMemo, useEffect } from 'react';
-import { View, Text, StyleSheet, Pressable, FlatList, Image, ActivityIndicator, TextInput, ScrollView } from 'react-native';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { View, Text, StyleSheet, Pressable, FlatList, Image, ActivityIndicator, TextInput, ScrollView, Animated, InteractionManager } from 'react-native';
 import { FontAwesome, MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect } from '@react-navigation/native';
 import Layout from '../Layout/Layout';
@@ -11,25 +11,59 @@ import AlertaModal from '../components/AlertaModal';
 const IMAGEN_DEFAULT = 'https://via.placeholder.com/150/334155/FFFFFF?text=Sin+Foto';
 
 const Reproduccion = ({ navigation }) => {
+
     const [tabActiva, setTabActiva] = useState('gestaciones'); // 'gestaciones' | 'vacias'
+    const [tabActivaList, setTabActivaList] = useState('gestaciones');
     const [gestaciones, setGestaciones] = useState([]);
     const [hembrasVacias, setHembrasVacias] = useState([]);
-    
+    const [limiteGestaciones, setLimiteGestaciones] = useState(20);
+    const [limiteVacias, setLimiteVacias] = useState(20);
+
     // Filtros
     const [especies, setEspecies] = useState([]);
     const [especieFiltro, setEspecieFiltro] = useState(null); // null = todas
+    const [especieFiltroList, setEspecieFiltroList] = useState(null);
     const [busqueda, setBusqueda] = useState('');
-    
+    const [busquedaList, setBusquedaList] = useState('');
+
     const [cargando, setCargando] = useState(true);
-    const [isFirstLoad, setIsFirstLoad] = useState(true);
+    const isFirstLoad = useRef(true);
     const [alerta, setAlerta] = useState({ visible: false, tipo: 'info', titulo: '', mensaje: '' });
+    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const hasAnimated = useRef(false);
+    const listFadeAnim = useRef(new Animated.Value(1)).current;
+
+    // Fade-in al enfocar o al terminar carga inicial
+    useEffect(() => {
+        if (!cargando && !hasAnimated.current) {
+            hasAnimated.current = true;
+            fadeAnim.setValue(0);
+            Animated.timing(fadeAnim, {
+                toValue: 1,
+                duration: 400,
+                useNativeDriver: true,
+            }).start();
+        }
+    }, [cargando]);
+
+    // Fade-in suave solo en la lista al cambiar filtros/tabs
+    useEffect(() => {
+        if (!cargando) {
+            listFadeAnim.setValue(0);
+            Animated.timing(listFadeAnim, {
+                toValue: 1,
+                duration: 300,
+                useNativeDriver: true,
+            }).start();
+        }
+    }, [tabActivaList, especieFiltroList, busquedaList]);
 
     const mostrarAlerta = (tipo, titulo, mensaje) => {
         setAlerta({ visible: true, tipo, titulo, mensaje });
     };
 
     const cargarDatos = async () => {
-        if (isFirstLoad) {
+        if (isFirstLoad.current) {
             setCargando(true);
         }
         try {
@@ -41,7 +75,7 @@ const Reproduccion = ({ navigation }) => {
             setGestaciones(dataGestaciones);
             setHembrasVacias(dataVacias);
             setEspecies(dataEspecies);
-            setIsFirstLoad(false);
+            isFirstLoad.current = false;
         } catch (error) {
             mostrarAlerta('error', 'Error', 'No se pudieron cargar los datos de reproducción');
             console.error(error);
@@ -50,52 +84,115 @@ const Reproduccion = ({ navigation }) => {
         }
     };
 
-    // Cargar inicialmente en segundo plano cuando se monta el componente
-    useEffect(() => {
-        cargarDatos();
-    }, []);
-
     useFocusEffect(
         useCallback(() => {
-            cargarDatos();
+            setCargando(true);
+            const task = InteractionManager.runAfterInteractions(() => {
+                cargarDatos();
+            });
+
+            return () => {
+                task.cancel();
+            };
         }, [])
     );
 
+    // Stagger/Debounce updates to decouple UI active states from list rendering
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setTabActivaList(tabActiva);
+        }, 50);
+        return () => clearTimeout(timer);
+    }, [tabActiva]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setEspecieFiltroList(especieFiltro);
+        }, 50);
+        return () => clearTimeout(timer);
+    }, [especieFiltro]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setBusquedaList(busqueda);
+        }, 150);
+        return () => clearTimeout(timer);
+    }, [busqueda]);
+
+    useEffect(() => {
+        setLimiteGestaciones(20);
+        setLimiteVacias(20);
+    }, [tabActiva, especieFiltro, busqueda]);
+
     // Filtrado en memoria ultra rápido
     const listaFiltrada = useMemo(() => {
-        const baseData = tabActiva === 'gestaciones' ? gestaciones : hembrasVacias;
-        
+        const baseData = tabActivaList === 'gestaciones' ? gestaciones : hembrasVacias;
+
         return baseData.filter(item => {
             // Filtrar por especie si hay una seleccionada
-            if (especieFiltro && item.tipo_id !== especieFiltro) return false;
-            
+            if (especieFiltroList && item.tipo_id !== especieFiltroList) return false;
+
             // Filtrar por texto (nombre o arete)
-            if (busqueda.trim() !== '') {
-                const query = busqueda.toLowerCase();
-                const nombre = (tabActiva === 'gestaciones' ? item.animal_nombre : item.nombre) || '';
-                const arete = (tabActiva === 'gestaciones' ? item.animal_arete : item.arete) || '';
-                
+            if (busquedaList.trim() !== '') {
+                const query = busquedaList.toLowerCase();
+                const nombre = (tabActivaList === 'gestaciones' ? item.animal_nombre : item.nombre) || '';
+                const arete = (tabActivaList === 'gestaciones' ? item.animal_arete : item.arete) || '';
+
                 if (!nombre.toLowerCase().includes(query) && !arete.toLowerCase().includes(query)) {
                     return false;
                 }
             }
             return true;
         });
-    }, [gestaciones, hembrasVacias, tabActiva, especieFiltro, busqueda]);
+    }, [gestaciones, hembrasVacias, tabActivaList, especieFiltroList, busquedaList]);
 
-    const irAFicha = (animal) => {
-        // Asumiendo que la navegación al detalle del animal funciona así (como en Ganados)
-        navigation.navigate('Ganados', { screen: 'FichaAnimal', params: { animal } });
+    const datosPaginados = useMemo(() => {
+        if (tabActivaList === 'gestaciones') {
+            return listaFiltrada.slice(0, limiteGestaciones);
+        } else {
+            return listaFiltrada.slice(0, limiteVacias);
+        }
+    }, [listaFiltrada, tabActivaList, limiteGestaciones, limiteVacias]);
+
+    const cargarMas = () => {
+        if (tabActivaList === 'gestaciones') {
+            if (limiteGestaciones < listaFiltrada.length) {
+                setLimiteGestaciones(prev => prev + 20);
+            }
+        } else {
+            if (limiteVacias < listaFiltrada.length) {
+                setLimiteVacias(prev => prev + 20);
+            }
+        }
     };
 
-    const renderGestacion = ({ item }) => {
-        // Cálculo de días restantes
-        const fechaEstimada = new Date(item.fecha_estimada_parto);
+    const filtrando = especieFiltro !== especieFiltroList || tabActiva !== tabActivaList || busqueda !== busquedaList;
+
+    const irAFicha = useCallback((animal) => {
+        // Asumiendo que la navegación al detalle del animal funciona así (como en Ganados)
+        navigation.navigate('Ganados', { screen: 'FichaAnimal', params: { animal, origen: 'Reproduccion' } });
+    }, [navigation]);
+
+    const renderGestacion = useCallback(({ item }) => {
+        // Cálculo de días restantes (alineando a medianoche local para evitar desfases)
+        const fPartoEst = new Date(item.fecha_estimada_parto + 'T12:00:00');
+        fPartoEst.setHours(0, 0, 0, 0);
         const hoy = new Date();
-        const diasRestantes = Math.ceil((fechaEstimada - hoy) / (1000 * 60 * 60 * 24));
-        
+        hoy.setHours(0, 0, 0, 0);
+        const diasRestantes = Math.ceil((fPartoEst - hoy) / (1000 * 60 * 60 * 24));
+
         const esProximo = diasRestantes <= 15;
-        const colorEstado = esProximo ? '#F59E0B' : '#10B981';
+        
+        let colorEstado = '#10B981';
+        let textoEstado = 'En Gestación';
+        
+        if (item.estado === 'pendiente') {
+            colorEstado = '#F59E0B'; // Amber
+            textoEstado = 'Por Confirmar';
+        } else if (esProximo) {
+            colorEstado = '#EF4444'; // Red
+            textoEstado = 'Parto Próximo';
+        }
 
         const animalObj = {
             id: item.animal_id,
@@ -103,6 +200,8 @@ const Reproduccion = ({ navigation }) => {
             arete: item.animal_arete,
             imagen: item.animal_imagen
         };
+
+        const puedeRegistrarParto = diasRestantes <= 7;
 
         return (
             <Pressable style={styles.card} onPress={() => irAFicha(animalObj)}>
@@ -115,7 +214,7 @@ const Reproduccion = ({ navigation }) => {
                     <View style={[styles.badge, { backgroundColor: colorEstado + '20' }]}>
                         <MaterialCommunityIcons name="heart-pulse" size={14} color={colorEstado} />
                         <Text style={[styles.badgeText, { color: colorEstado }]}>
-                            {esProximo ? 'Parto Próximo' : 'En Gestación'}
+                            {textoEstado}
                         </Text>
                     </View>
                 </View>
@@ -144,19 +243,28 @@ const Reproduccion = ({ navigation }) => {
                 </View>
 
                 <View style={styles.cardFooter}>
-                    <Pressable style={[styles.actionBtn, styles.btnParto]} onPress={() => irAFicha(animalObj)}>
+                    {!puedeRegistrarParto && (
+                        <Text style={{ fontSize: 11, color: '#64748B', alignSelf: 'center', marginRight: 10 }}>
+                            Disponible en {Math.ceil(diasRestantes - 7)} días
+                        </Text>
+                    )}
+                    <Pressable
+                        style={[styles.actionBtn, styles.btnParto, !puedeRegistrarParto && { backgroundColor: '#94A3B8' }]}
+                        disabled={!puedeRegistrarParto}
+                        onPress={() => irAFicha(animalObj)}
+                    >
                         <MaterialCommunityIcons name="baby-carriage" size={18} color="#fff" />
                         <Text style={styles.actionBtnText}>Registrar Parto</Text>
                     </Pressable>
                 </View>
             </Pressable>
         );
-    };
+    }, [irAFicha]);
 
-    const renderHembraVacia = ({ item }) => (
+    const renderHembraVacia = useCallback(({ item }) => (
         <Pressable style={styles.cardCompact} onPress={() => irAFicha(item)}>
             <Image source={{ uri: item.imagen || IMAGEN_DEFAULT }} style={styles.animalImagenCompact} />
-            
+
             <View style={styles.cardCompactBody}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
                     <Text style={styles.animalNombreCompact} numberOfLines={1}>{item.nombre}</Text>
@@ -172,35 +280,35 @@ const Reproduccion = ({ navigation }) => {
                 <MaterialCommunityIcons name="heart-plus" size={20} color="#fff" />
             </Pressable>
         </Pressable>
-    );
+    ), [irAFicha]);
 
     return (
         <Layout>
 
             {/* Selector de Tabs */}
             <View style={styles.tabContainer}>
-                <Pressable 
+                <Pressable
                     style={[styles.tabBtn, tabActiva === 'gestaciones' && styles.tabBtnActive]}
                     onPress={() => setTabActiva('gestaciones')}
                 >
-                    <MaterialCommunityIcons 
-                        name="heart-pulse" 
-                        size={18} 
-                        color={tabActiva === 'gestaciones' ? '#10B981' : '#64748B'} 
+                    <MaterialCommunityIcons
+                        name="heart-pulse"
+                        size={18}
+                        color={tabActiva === 'gestaciones' ? '#10B981' : '#64748B'}
                     />
                     <Text style={[styles.tabText, tabActiva === 'gestaciones' && styles.tabTextActive]}>
                         Gestaciones
                     </Text>
                 </Pressable>
 
-                <Pressable 
+                <Pressable
                     style={[styles.tabBtn, tabActiva === 'vacias' && styles.tabBtnActive]}
                     onPress={() => setTabActiva('vacias')}
                 >
-                    <MaterialCommunityIcons 
-                        name="cow" 
-                        size={18} 
-                        color={tabActiva === 'vacias' ? '#10B981' : '#64748B'} 
+                    <MaterialCommunityIcons
+                        name="cow"
+                        size={18}
+                        color={tabActiva === 'vacias' ? '#10B981' : '#64748B'}
                     />
                     <Text style={[styles.tabText, tabActiva === 'vacias' && styles.tabTextActive]}>
                         Hembras Vacías
@@ -248,30 +356,38 @@ const Reproduccion = ({ navigation }) => {
 
             {/* Contenido */}
             <View style={styles.content}>
-                {cargando ? (
+                {((cargando && gestaciones.length === 0 && hembrasVacias.length === 0) || filtrando) ? (
                     <ActivityIndicator size="large" color="#10B981" style={{ marginTop: 50 }} />
                 ) : (
-                    <FlatList
-                        data={tabActiva === 'vacias' ? listaFiltrada.slice(0, 10) : listaFiltrada}
-                        keyExtractor={(item) => item.id.toString()}
-                        renderItem={tabActiva === 'gestaciones' ? renderGestacion : renderHembraVacia}
-                        contentContainerStyle={styles.listContainer}
-                        showsVerticalScrollIndicator={false}
-                        ListEmptyComponent={
-                            <View style={styles.emptyContainer}>
-                                <MaterialCommunityIcons 
-                                    name={tabActiva === 'gestaciones' ? "heart-broken" : "cow-off"} 
-                                    size={48} 
-                                    color="#CBD5E1" 
-                                />
-                                <Text style={styles.emptyText}>
-                                    {tabActiva === 'gestaciones' 
-                                        ? "No hay gestaciones activas." 
-                                        : "No hay hembras adultas disponibles."}
-                                </Text>
-                            </View>
-                        }
-                    />
+                    <Animated.View style={{ flex: 1, opacity: Animated.multiply(fadeAnim, listFadeAnim) }}>
+                        <FlatList
+                            data={datosPaginados}
+                            keyExtractor={(item) => item.id.toString()}
+                            renderItem={tabActivaList === 'gestaciones' ? renderGestacion : renderHembraVacia}
+                            contentContainerStyle={styles.listContainer}
+                            showsVerticalScrollIndicator={false}
+                            initialNumToRender={8}
+                            maxToRenderPerBatch={8}
+                            windowSize={5}
+                            removeClippedSubviews={true}
+                            onEndReached={cargarMas}
+                            onEndReachedThreshold={0.2}
+                            ListEmptyComponent={
+                                <View style={styles.emptyContainer}>
+                                    <MaterialCommunityIcons
+                                        name={tabActivaList === 'gestaciones' ? "heart-broken" : "cow-off"}
+                                        size={48}
+                                        color="#CBD5E1"
+                                    />
+                                    <Text style={styles.emptyText}>
+                                        {tabActivaList === 'gestaciones'
+                                            ? "No hay gestaciones activas."
+                                            : "No hay hembras adultas disponibles."}
+                                    </Text>
+                                </View>
+                            }
+                        />
+                    </Animated.View>
                 )}
             </View>
 
@@ -332,7 +448,7 @@ const styles = StyleSheet.create({
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.05,
         shadowRadius: 4,
-        elevation: 1,
+        elevation: 0,
     },
     tabText: {
         color: '#64748B',
@@ -358,7 +474,7 @@ const styles = StyleSheet.create({
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.01,
         shadowRadius: 4,
-        elevation: 1,
+        elevation: 0,
     },
     searchIcon: {
         marginRight: 8,
@@ -390,7 +506,7 @@ const styles = StyleSheet.create({
         shadowOffset: { width: 0, height: 1 },
         shadowOpacity: 0.01,
         shadowRadius: 3,
-        elevation: 1,
+        elevation: 0,
     },
     chipBtnActive: {
         backgroundColor: '#10B981',
@@ -424,7 +540,7 @@ const styles = StyleSheet.create({
         shadowOffset: { width: 0, height: 3 },
         shadowOpacity: 0.03,
         shadowRadius: 8,
-        elevation: 2,
+        elevation: 0,
     },
     cardHeader: {
         flexDirection: 'row',
@@ -541,7 +657,7 @@ const styles = StyleSheet.create({
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.02,
         shadowRadius: 6,
-        elevation: 2,
+        elevation: 0,
     },
     animalImagenCompact: {
         width: 48,
@@ -588,7 +704,7 @@ const styles = StyleSheet.create({
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.2,
         shadowRadius: 4,
-        elevation: 3,
+        elevation: 0,
     },
     emptyContainer: {
         alignItems: 'center',

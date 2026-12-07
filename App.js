@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import { View, Text, StyleSheet, Animated, Easing } from "react-native";
+import { View, Text, StyleSheet, Animated, Easing, DeviceEventEmitter } from "react-native";
 import iconApp from "./assets/icon-app.png";
 import { initDB } from "./src/database/bd";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
@@ -9,6 +9,7 @@ import { StatusBar } from 'expo-status-bar';
 import * as NavigationBar from 'expo-navigation-bar';
 import { configurarNavegacionSistema } from "./src/utils/uiUtils";
 import { notificationService } from "./src/services/notificationService";
+import { configService } from "./src/services/configService";
 
 import Inicio from "./src/screens/Inicio";
 import GanadosStack from "./src/navigation/GanadosStack";
@@ -29,7 +30,8 @@ function MyTabs() {
       tabBar={(props) => <Footer {...props} />}
       screenOptions={{
         headerShown: false,
-        lazy: false,
+        lazy: true,
+        unmountOnBlur: false,
       }}
     >
       <Tab.Screen name="Inicio" component={Inicio} />
@@ -45,13 +47,39 @@ export default function App() {
   /* Estado de carga inicial */
   const [dbReady, setDbReady] = useState(false);
   const [dbError, setDbError] = useState(null);
-  const [minTimeElapsed, setMinTimeElapsed] = useState(false);
+  const [splashVisible, setSplashVisible] = useState(true);
+  const fadeAnim = useRef(new Animated.Value(1)).current;
+  const [appKey, setAppKey] = useState(0);
+
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener("FORCE_RELOAD_APP", () => {
+      configService.limpiarCacheConfiguracion();
+      setDbReady(false);
+      setSplashVisible(true);
+      fadeAnim.setValue(1);
+      setAppKey(prev => prev + 1);
+    });
+    const subNotif = DeviceEventEmitter.addListener("REPROGRAM_NOTIFICATIONS", () => {
+      notificationService.reprogramarTodo().catch(err => console.log("Error al reprogramar notificaciones por evento:", err));
+    });
+    return () => {
+      sub.remove();
+      subNotif.remove();
+    };
+  }, []);
 
   useEffect(() => {
     async function iniciar() {
       try {
         // 1. Inicializar BD
         await initDB();
+
+        // 1.5. Pre-cargar configuraciones críticas en caché
+        await Promise.all([
+          configService.obtenerConfiguracion('NOMBRE_GRANJA'),
+          configService.obtenerConfiguracion('IMAGEN_GRANJA')
+        ]);
+
         setDbReady(true); // BD lista, montamos navegación para que empiece a cargar screens
 
         // 2. Iniciar Sistema de Notificaciones (sin bloquear)
@@ -63,18 +91,33 @@ export default function App() {
           .catch(err => console.log("Notificaciones desactivadas por entorno:", err));
 
         // 3. Esperar tiempo mínimo para splash (para que se vea bonito y de tiempo a los fetchs)
-        await new Promise(resolve => setTimeout(resolve, 2500));
-        setMinTimeElapsed(true); // Ocultar splash
+        await new Promise(resolve => setTimeout(resolve, 2000));
+        
+        // Transición de fade out suave para revelar el home dashboard
+        Animated.timing(fadeAnim, {
+          toValue: 0,
+          duration: 650,
+          useNativeDriver: true,
+          easing: Easing.out(Easing.ease),
+        }).start(() => {
+          setSplashVisible(false);
+        });
       } catch (e) {
         console.error(e);
         // En caso de error crítico, guardamos el error y NO activamos la app
         setDbError(e);
-        setMinTimeElapsed(true);
+        Animated.timing(fadeAnim, {
+          toValue: 0,
+          duration: 650,
+          useNativeDriver: true,
+        }).start(() => {
+          setSplashVisible(false);
+        });
       }
     }
 
     iniciar();
-  }, []);
+  }, [appKey]);
 
   /* Lógica de barras del sistema */
   useEffect(() => {
@@ -94,7 +137,7 @@ export default function App() {
   };
 
   return (
-    <SafeAreaProvider>
+    <SafeAreaProvider key={appKey}>
       <StatusBar style="dark" translucent={true} />
 
       {dbError ? (
@@ -114,14 +157,14 @@ export default function App() {
         </NavigationContainer>
       )}
 
-      {/* Splash Overlay: Se muestra mientras no pase el tiempo mínimo */}
-      {!minTimeElapsed && <SplashScreen />}
+      {/* Splash Overlay: Se muestra de forma animada durante la carga inicial */}
+      {splashVisible && <SplashScreen opacityAnim={fadeAnim} />}
     </SafeAreaProvider>
   );
 }
 
 // Componente Splash Premium
-function SplashScreen() {
+function SplashScreen({ opacityAnim }) {
   const progress = useRef(new Animated.Value(0)).current;
   const scale = useRef(new Animated.Value(1)).current; // Animación de escala (respiración)
   const opacity = useRef(new Animated.Value(0)).current; // Fade in para textos
@@ -159,7 +202,7 @@ function SplashScreen() {
   });
 
   return (
-    <View style={styles.splashContainer}>
+    <Animated.View style={[styles.splashContainer, { opacity: opacityAnim }]}>
       <View style={styles.contentContainer}>
         {/* Logo con efecto Pulse */}
         <Animated.Image
@@ -183,7 +226,7 @@ function SplashScreen() {
           </View>
         </View>
       </View>
-    </View>
+    </Animated.View>
   );
 }
 

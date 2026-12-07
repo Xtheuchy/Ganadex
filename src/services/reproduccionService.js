@@ -1,4 +1,5 @@
 import { getDB } from "../database/bd";
+import { DeviceEventEmitter } from "react-native";
 
 // ─── CONSTANTES ──────────────────────────────────────────────────────────────
 
@@ -32,6 +33,10 @@ export const reproduccionService = {
 
     obtenerResumen: async () => {
         const bd = await getDB();
+        const fechaLimite = new Date();
+        fechaLimite.setMonth(fechaLimite.getMonth() - 6);
+        const limiteStr = fechaLimite.toISOString().split('T')[0];
+
         const [gestActivas, proximosPartos, eventosRecientes, hembrasVacias] = await Promise.all([
             bd.getFirstAsync(`
                 SELECT COUNT(*) as total FROM gestacion
@@ -56,10 +61,15 @@ export const reproduccionService = {
             bd.getFirstAsync(`
                 SELECT COUNT(*) as total FROM animales a
                 WHERE a.genero = 'hembra' AND a.estado = 'activo'
+                AND (
+                    (a.fecha_nacimiento IS NOT NULL AND a.fecha_nacimiento <= ?)
+                    OR
+                    (a.fecha_nacimiento IS NULL AND a.edad >= 183)
+                )
                 AND a.id NOT IN (
                     SELECT animal_id FROM gestacion WHERE estado IN ('confirmado', 'pendiente')
                 )
-            `)
+            `, [limiteStr])
         ]);
 
         return {
@@ -116,20 +126,36 @@ export const reproduccionService = {
             'INSERT INTO gestacion (animal_id, fecha_inicio, fecha_estimada_parto, estado, observaciones, tipo_servicio, semental, padre_id) VALUES (?, ?, ?, "pendiente", ?, ?, ?, ?)',
             [animalId, fechaInicio, fechaEstimada, observaciones || null, tipoServicio, semental || null, padre_id || null]
         );
+
+        // Notificar reprogramación
+        DeviceEventEmitter.emit('REPROGRAM_NOTIFICATIONS');
+
         return result.lastInsertRowId;
     },
 
     actualizarGestacion: async (id, estado, observaciones = null) => {
         const bd = await getDB();
+        let result;
         if (observaciones !== null) {
-            return bd.runAsync('UPDATE gestacion SET estado = ?, observaciones = ? WHERE id = ?', [estado, observaciones, id]);
+            result = await bd.runAsync('UPDATE gestacion SET estado = ?, observaciones = ? WHERE id = ?', [estado, observaciones, id]);
+        } else {
+            result = await bd.runAsync('UPDATE gestacion SET estado = ? WHERE id = ?', [estado, id]);
         }
-        return bd.runAsync('UPDATE gestacion SET estado = ? WHERE id = ?', [estado, id]);
+
+        // Notificar reprogramación
+        DeviceEventEmitter.emit('REPROGRAM_NOTIFICATIONS');
+
+        return result;
     },
 
     eliminarGestacion: async (id) => {
         const bd = await getDB();
-        return bd.runAsync('DELETE FROM gestacion WHERE id = ?', [id]);
+        const result = await bd.runAsync('DELETE FROM gestacion WHERE id = ?', [id]);
+
+        // Notificar reprogramación
+        DeviceEventEmitter.emit('REPROGRAM_NOTIFICATIONS');
+
+        return result;
     },
 
     // ── EVENTOS REPRODUCTIVOS ────────────────────────────────────────────────
@@ -159,43 +185,48 @@ export const reproduccionService = {
 
     registrarParto: async (gestacionId, fechaParto, datosCria) => {
         const bd = await getDB();
-
-        // 1. Obtener datos de la gestación
-        const gestacion = await bd.getFirstAsync(
-            'SELECT * FROM gestacion WHERE id = ?', [gestacionId]
-        );
-        if (!gestacion) throw new Error('Gestación no encontrada');
-
-        // 2. Obtener tipo_id de la madre
-        const madre = await bd.getFirstAsync(
-            'SELECT tipo_id FROM animales WHERE id = ?', [gestacion.animal_id]
-        );
-
-        // 3. Crear la cría como nuevo animal
         let criaId = null;
-        if (datosCria && datosCria.nombre && datosCria.nombre.trim()) {
-            const result = await bd.runAsync(
-                `INSERT INTO animales (tipo_id, nombre, arete, raza, genero, fecha_nacimiento, estado, madre_id, padre_id)
-                 VALUES (?, ?, ?, ?, ?, ?, 'activo', ?, ?)`,
-                [
-                    madre.tipo_id,
-                    datosCria.nombre.trim(),
-                    datosCria.arete ? datosCria.arete.trim() : null,
-                    datosCria.raza ? datosCria.raza.trim() : null,
-                    datosCria.genero || 'macho',
-                    fechaParto,
-                    gestacion.animal_id,
-                    gestacion.padre_id || null
-                ]
-            );
-            criaId = result.lastInsertRowId;
-        }
 
-        // 4. Finalizar la gestación
-        await bd.runAsync(
-            'UPDATE gestacion SET estado = "finalizado" WHERE id = ?',
-            [gestacionId]
-        );
+        await bd.withTransactionAsync(async () => {
+            // 1. Obtener datos de la gestación
+            const gestacion = await bd.getFirstAsync(
+                'SELECT * FROM gestacion WHERE id = ?', [gestacionId]
+            );
+            if (!gestacion) throw new Error('Gestación no encontrada');
+
+            // 2. Obtener tipo_id de la madre
+            const madre = await bd.getFirstAsync(
+                'SELECT tipo_id FROM animales WHERE id = ?', [gestacion.animal_id]
+            );
+
+            // 3. Crear la cría como nuevo animal
+            if (datosCria && datosCria.nombre && datosCria.nombre.trim()) {
+                const result = await bd.runAsync(
+                    `INSERT INTO animales (tipo_id, nombre, arete, raza, genero, fecha_nacimiento, estado, madre_id, padre_id)
+                     VALUES (?, ?, ?, ?, ?, ?, 'activo', ?, ?)`,
+                    [
+                        madre.tipo_id,
+                        datosCria.nombre.trim(),
+                        datosCria.arete ? datosCria.arete.trim() : null,
+                        datosCria.raza ? datosCria.raza.trim() : null,
+                        datosCria.genero || 'macho',
+                        fechaParto,
+                        gestacion.animal_id,
+                        gestacion.padre_id || null
+                    ]
+                );
+                criaId = result.lastInsertRowId;
+            }
+
+            // 4. Finalizar la gestación
+            await bd.runAsync(
+                'UPDATE gestacion SET estado = "finalizado" WHERE id = ?',
+                [gestacionId]
+            );
+        });
+
+        // Notificar reprogramación
+        DeviceEventEmitter.emit('REPROGRAM_NOTIFICATIONS');
 
         return { criaId, gestacionId };
     },
@@ -218,14 +249,23 @@ export const reproduccionService = {
 
     obtenerHembrasVacias: async () => {
         const bd = await getDB();
+        const fechaLimite = new Date();
+        fechaLimite.setMonth(fechaLimite.getMonth() - 6);
+        const limiteStr = fechaLimite.toISOString().split('T')[0];
+
         return bd.getAllAsync(`
             SELECT a.id, a.nombre, a.arete, a.raza, a.edad, a.fecha_nacimiento, a.imagen, a.tipo_id
             FROM animales a
             WHERE a.genero = 'hembra' AND a.estado = 'activo'
+            AND (
+                (a.fecha_nacimiento IS NOT NULL AND a.fecha_nacimiento <= ?)
+                OR
+                (a.fecha_nacimiento IS NULL AND a.edad >= 183)
+            )
             AND a.id NOT IN (
                 SELECT animal_id FROM gestacion WHERE estado IN ('confirmado', 'pendiente')
             )
             ORDER BY a.nombre COLLATE NOCASE
-        `);
+        `, [limiteStr]);
     },
 };

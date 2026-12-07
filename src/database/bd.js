@@ -6,9 +6,30 @@ let dbPromise;
 //Función auxiliar para obtener la conexión
 export const getDB = async () => {
   if (!dbPromise) {
-    dbPromise = SQlite.openDatabaseAsync("ganadex.db");
+    dbPromise = (async () => {
+      const db = await SQlite.openDatabaseAsync("ganadex.db");
+      await db.execAsync(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA foreign_keys = ON;
+      `);
+      return db;
+    })();
   }
   return dbPromise;
+};
+
+// Cierra la base de datos y resetea el caché
+export const closeDB = async () => {
+  if (dbPromise) {
+    const db = await dbPromise;
+    try {
+      await db.execAsync('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch (e) {
+      console.warn('Error doing WAL checkpoint before closing db:', e);
+    }
+    await db.closeAsync();
+    dbPromise = null;
+  }
 };
 
 //1. Inicializar tablas
@@ -16,9 +37,6 @@ export const initDB = async () => {
   const database = await getDB();
 
   await database.execAsync(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA foreign_keys = ON;
-
     CREATE TABLE IF NOT EXISTS tipo_animales(
       id INTEGER PRIMARY KEY NOT NULL,
       nombre TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -140,8 +158,31 @@ export const initDB = async () => {
     CREATE INDEX IF NOT EXISTS idx_historial_fecha  ON historial_animal(fecha DESC);
     CREATE INDEX IF NOT EXISTS idx_gestacion_animal ON gestacion(animal_id);
     CREATE INDEX IF NOT EXISTS idx_reproduccion_animal ON eventos_reproductivos(animal_id);
+    CREATE INDEX IF NOT EXISTS idx_reproduccion_fecha  ON eventos_reproductivos(fecha DESC);
     CREATE INDEX IF NOT EXISTS idx_peso_animal      ON historial_peso(animal_id);
     CREATE INDEX IF NOT EXISTS idx_tratamientos     ON tratamientos(animal_id);
     CREATE INDEX IF NOT EXISTS idx_dosis_pendientes ON tratamientos_dosis(estado);
+
+    /* Nuevos índices de optimización para escalabilidad */
+    CREATE INDEX IF NOT EXISTS idx_finanzas_fecha ON finanzas(fecha DESC);
+    CREATE INDEX IF NOT EXISTS idx_finanzas_animales_finanza ON finanzas_animales(finanza_id);
+    CREATE INDEX IF NOT EXISTS idx_finanzas_animales_animal ON finanzas_animales(animal_id);
+    CREATE INDEX IF NOT EXISTS idx_dosis_tratamiento ON tratamientos_dosis(tratamiento_id);
+    CREATE INDEX IF NOT EXISTS idx_dosis_animal ON tratamientos_dosis(animal_id);
+    CREATE INDEX IF NOT EXISTS idx_dosis_fecha ON tratamientos_dosis(fecha_programada);
+    CREATE INDEX IF NOT EXISTS idx_peso_animal_reciente ON historial_peso(animal_id, fecha DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_animales_tipo_estado ON animales(tipo_id, estado);
+    CREATE INDEX IF NOT EXISTS idx_animales_genero_estado ON animales(genero, estado);
+    CREATE INDEX IF NOT EXISTS idx_gestacion_estado ON gestacion(estado);
+    CREATE INDEX IF NOT EXISTS idx_animales_madre ON animales(madre_id);
+    CREATE INDEX IF NOT EXISTS idx_animales_padre ON animales(padre_id);
   `);
+
+  try {
+    await database.execAsync(`
+      UPDATE tratamientos_dosis SET estado = 'completado' WHERE estado = 'completada';
+    `);
+  } catch (error) {
+    console.error("Error al migrar estados de tratamientos_dosis:", error);
+  }
 };

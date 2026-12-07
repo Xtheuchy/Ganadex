@@ -6,6 +6,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 const Footer = ({ state, navigation }) => {
     const insets = useSafeAreaInsets();
     const currentRoute = state.routes[state.index].name;
+    const [activeTab, setActiveTab] = React.useState(currentRoute);
+
+    React.useEffect(() => {
+        setActiveTab(currentRoute);
+    }, [currentRoute]);
 
     const tabs = [
         { name: "Inicio", icon: "home", isMCI: false, route: "Inicio" },
@@ -19,12 +24,21 @@ const Footer = ({ state, navigation }) => {
         <View style={[styles.footerContainer, { paddingBottom: Math.max(insets.bottom, 8) }]}>
             <View style={styles.footerContent}>
                 {tabs.map((tab) => {
-                    const isActive = currentRoute === tab.route;
+                    const isActive = activeTab === tab.route;
                     return (
                         <Pressable
                             key={tab.route}
                             style={styles.btn}
-                            onPress={() => navigation.navigate(tab.route)}
+                            onPress={() => {
+                                setActiveTab(tab.route);
+                                setTimeout(() => {
+                                    if (tab.route === 'Ganados') {
+                                        navigation.navigate('Ganados', { screen: 'GanadosLista' });
+                                    } else {
+                                        navigation.navigate(tab.route);
+                                    }
+                                }, 0);
+                            }}
                             android_ripple={{ borderless: true, radius: 30 }}
                         >
                             <View style={styles.iconContainer}>

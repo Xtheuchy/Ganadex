@@ -1,5 +1,7 @@
 import { getDB } from "../database/bd";
 import { guardarImagenApp, eliminarImagenApp } from "../utils/guardarImagen";
+import { DeviceEventEmitter } from "react-native";
+
 //Servicio para crud de animales
 
 //1.- Obtener todos los tipos de animales
@@ -46,7 +48,17 @@ const eliminarTipo = async (id) =>{
     try {
         const bd = await getDB();
         
-        // Primero obtenemos la imagen para eliminarla del almacenamiento
+        // 1. Obtener todas las imágenes de los animales asociados a este tipo y borrarlas del disco
+        const animalesAsociados = await bd.getAllAsync('SELECT imagen FROM animales WHERE tipo_id = ?', id);
+        if (animalesAsociados && animalesAsociados.length > 0) {
+            for (const animal of animalesAsociados) {
+                if (animal.imagen) {
+                    await eliminarImagenApp(animal.imagen);
+                }
+            }
+        }
+
+        // 2. Primero obtenemos la imagen para eliminarla del almacenamiento
         const tipo = await bd.getFirstAsync('SELECT imagen FROM tipo_animales WHERE id = ?', id);
         
         // Si tiene imagen, la eliminamos del almacenamiento
@@ -56,6 +68,10 @@ const eliminarTipo = async (id) =>{
         
         // Luego eliminamos el registro de la base de datos
         const result = await bd.runAsync('DELETE FROM tipo_animales WHERE id = ?', id)
+
+        // Reprogramar notificaciones de los animales borrados en cascada
+        DeviceEventEmitter.emit('REPROGRAM_NOTIFICATIONS');
+
         return result;
     } catch (error) {
         throw error;
@@ -73,8 +89,11 @@ const modificarTipo = async (id, nuevoNombre, nuevaImagen, diasGestacion = 283) 
         
         let rutaFinal = nuevaImagen;
         
-        // Verificar si la imagen cambió (es diferente a la actual)
-        if (nuevaImagen && nuevaImagen !== imagenActual) {
+        // Si se remueve la imagen (es nula o vacía)
+        if (!nuevaImagen && imagenActual) {
+            await eliminarImagenApp(imagenActual);
+            rutaFinal = null;
+        } else if (nuevaImagen && nuevaImagen !== imagenActual) {
             // Si la nueva imagen es una URI temporal (de galería), la guardamos
             if (nuevaImagen.startsWith('file://') || nuevaImagen.includes('/cache/')) {
                 // Guardar la nueva imagen en almacenamiento permanente
@@ -104,10 +123,22 @@ const modificarTipo = async (id, nuevoNombre, nuevaImagen, diasGestacion = 283) 
     }
 }
 
+//5.- Contar animales de un tipo específico
+const contarAnimalesPorTipo = async (id) => {
+    try {
+        const bd = await getDB();
+        const result = await bd.getFirstAsync('SELECT COUNT(*) as total FROM animales WHERE tipo_id = ?', id);
+        return result ? result.total : 0;
+    } catch (error) {
+        console.error("Error contando animales por tipo:", error);
+        return 0;
+    }
+}
 
 export const animalServicio = {
     obtenerTipos,
     crearTipo,
     eliminarTipo,
-    modificarTipo
+    modificarTipo,
+    contarAnimalesPorTipo
 }

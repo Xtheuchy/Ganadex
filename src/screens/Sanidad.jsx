@@ -1,18 +1,21 @@
-import React, { useState, useCallback, useEffect } from 'react';
-import {
-    View, Text, StyleSheet, Pressable, FlatList, Modal,
-    TextInput, ScrollView, Platform, Alert
-} from 'react-native';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
+import { View, Text, StyleSheet, Pressable, FlatList, Modal, Image, Alert, Platform, Animated, ActivityIndicator, InteractionManager } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FontAwesome, MaterialCommunityIcons } from '@expo/vector-icons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import Layout from '../Layout/Layout';
 import AlertaModal from '../components/AlertaModal';
 import { sanidadService, TIPOS_SANIDAD } from '../services/sanidadService';
-import { crearTratamiento } from '../services/tratamientoService';
-import { notificationService } from '../services/notificationService';
-import { obtenerFechaLocal, formatFecha } from '../utils/dateUtils';
+import { crearTratamiento, obtenerTodosLosTratamientos, marcarDosisCompletada, cancelarTratamiento, eliminarTratamiento } from '../services/tratamientoService';
+
+import { formatFecha, obtenerFechaLocal, parseFecha } from '../utils/dateUtils';
 import { configurarNavegacionSistema } from '../utils/uiUtils';
+
+// Subcomponents
+import ResumenSanidad from '../components/Sanidad/ResumenSanidad';
+import RegistrarEventoModal from '../components/Sanidad/RegistrarEventoModal';
+import TratamientoDetalleModal from '../components/Sanidad/TratamientoDetalleModal';
 
 const TIPOS_EVENTO_UI = [
     { key: TIPOS_SANIDAD.VACUNA, label: 'Vacuna', icon: 'needle', family: 'MaterialCommunityIcons', color: '#3B82F6' },
@@ -26,65 +29,156 @@ const IconComponent = ({ family, name, size, color, style }) => {
     return <FontAwesome name={name} size={size} color={color} style={style} />;
 };
 
-const Sanidad = () => {
-    const [eventos, setEventos] = useState([]);
-    const [limiteEventos, setLimiteEventos] = useState(5);
-    const [resumen, setResumen] = useState({ vacunas: 0, desparasitaciones: 0, tratamientos: 0, enfermedades: 0 });
-    const [modalVisible, setModalVisible] = useState(false);
-    const [modalFiltroVisible, setModalFiltroVisible] = useState(false);
+const IMAGEN_DEFAULT = 'https://via.placeholder.com/150/334155/FFFFFF?text=Foto';
 
-    // Listas para el modal
+const Sanidad = ({ navigation }) => {
+
+    const insets = useSafeAreaInsets();
+    
+    // Estados principales de carga y flujo
+    const [cargando, setCargando] = useState(true);
+    const isFirstLoad = useRef(true);
+    const [tabActiva, setTabActiva] = useState('historial'); // 'historial' | 'tratamientos'
+    const [tabActivaList, setTabActivaList] = useState('historial');
+    const [eventos, setEventos] = useState([]);
+    const [todosLosTratamientos, setTodosLosTratamientos] = useState([]);
+    const [limiteEventos, setLimiteEventos] = useState(5);
+    const [limiteTratamientos, setLimiteTratamientos] = useState(10);
+    const [resumen, setResumen] = useState({ vacunas: 0, desparasitaciones: 0, tratamientos: 0, enfermedades: 0 });
+    const [filtroTipo, setFiltroTipo] = useState(null);
+    const [filtroTipoList, setFiltroTipoList] = useState(null);
+
+    // Filtros de fecha
+    const [fechaDesde, setFechaDesde] = useState(null);
+    const [fechaDesdeList, setFechaDesdeList] = useState(null);
+    const [fechaHasta, setFechaHasta] = useState(null);
+    const [fechaHastaList, setFechaHastaList] = useState(null);
+    const [showDatePicker, setShowDatePicker] = useState(''); // '' | 'desde' | 'hasta'
+    const [fechaTemp, setFechaTemp] = useState(new Date());
+
+    // Modals visibility
+    const [modalVisible, setModalVisible] = useState(false);
+    const [selectedEvento, setSelectedEvento] = useState(null);
+    const [selectedTratamiento, setSelectedTratamiento] = useState(null);
+
+    // Catalogs
     const [animales, setAnimales] = useState([]);
     const [lotes, setLotes] = useState([]);
 
-    // Formulario
-    const [form, setForm] = useState({
-        tipo: TIPOS_SANIDAD.VACUNA,
-        alcance: 'individual', // 'individual' | 'lote'
-        animalesSeleccionados: [], // multi-select
-        objetivoId: null,      // tipo_id para lote
-        descripcion: '',
-        dosis: '',
-        fecha: obtenerFechaLocal(),
-        fechaFinal: obtenerFechaLocal(),
-        esTratamiento: false,
-        intervalo: '1',
-    });
-
-    // DatePicker
-    const [showDatePicker, setShowDatePicker] = useState(''); // '', 'fecha', 'fechaFinal'
-    const [fechaTemp, setFechaTemp] = useState(new Date());
-
-    // Buscador animal
-    const [busqueda, setBusqueda] = useState('');
-
-    // Alerta
     const [alerta, setAlerta] = useState({ visible: false, tipo: 'info', titulo: '', mensaje: '' });
+    
+    // Animaciones
+    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const hasAnimated = useRef(false);
+    const listFadeAnim = useRef(new Animated.Value(1)).current;
+
+    // Stagger/Debounce updates to decouple UI active states from list rendering
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setTabActivaList(tabActiva);
+        }, 50);
+        return () => clearTimeout(timer);
+    }, [tabActiva]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setFiltroTipoList(filtroTipo);
+        }, 50);
+        return () => clearTimeout(timer);
+    }, [filtroTipo]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setFechaDesdeList(fechaDesde);
+        }, 50);
+        return () => clearTimeout(timer);
+    }, [fechaDesde]);
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            setFechaHastaList(fechaHasta);
+        }, 50);
+        return () => clearTimeout(timer);
+    }, [fechaHasta]);
+
+    // Fade-in al enfocar o al terminar carga inicial
+    useEffect(() => {
+        if (!cargando && !hasAnimated.current) {
+            hasAnimated.current = true;
+            fadeAnim.setValue(0);
+            Animated.timing(fadeAnim, {
+                toValue: 1,
+                duration: 400,
+                useNativeDriver: true,
+            }).start();
+        }
+    }, [cargando]);
+
+    // Fade-in suave solo en la lista al cambiar filtros/tabs
+    useEffect(() => {
+        if (!cargando) {
+            listFadeAnim.setValue(0);
+            Animated.timing(listFadeAnim, {
+                toValue: 1,
+                duration: 300,
+                useNativeDriver: true,
+            }).start();
+        }
+    }, [tabActivaList, filtroTipoList, fechaDesdeList, fechaHastaList]);
+
     const mostrarAlerta = (tipo, titulo, mensaje) => setAlerta({ visible: true, tipo, titulo, mensaje });
 
-    // Cargar inicialmente en segundo plano cuando se monta el componente
     useEffect(() => {
-        cargarDatos();
-        cargarCatalogos();
-    }, []);
+        setLimiteTratamientos(10);
+        setLimiteEventos(5);
+    }, [tabActiva, filtroTipo]);
+
+    const cargarEventos = useCallback(async () => {
+        try {
+            const evs = await sanidadService.obtenerEventosSanitarios(50, {
+                tipo_evento: filtroTipoList,
+                fechaDesde: fechaDesdeList,
+                fechaHasta: fechaHastaList
+            });
+            setEventos(evs);
+        } catch (error) {
+            console.log("Error al cargar eventos filtrados:", error);
+        }
+    }, [filtroTipoList, fechaDesdeList, fechaHastaList]);
+
+    useEffect(() => {
+        cargarEventos();
+    }, [cargarEventos]);
 
     useFocusEffect(
         useCallback(() => {
-            cargarDatos();
-            cargarCatalogos();
+            setCargando(true);
+            const task = InteractionManager.runAfterInteractions(() => {
+                cargarDatos(isFirstLoad.current);
+                cargarCatalogos();
+            });
+
+            return () => {
+                task.cancel();
+            };
         }, [])
     );
 
-    const cargarDatos = async () => {
+    const cargarDatos = async (mostrarSpinner = true) => {
+        if (mostrarSpinner) setCargando(true);
         try {
-            const [evs, res] = await Promise.all([
-                sanidadService.obtenerEventosSanitarios(50),
-                sanidadService.obtenerResumenSanidad()
+            const [res, trats] = await Promise.all([
+                sanidadService.obtenerResumenSanidad(),
+                obtenerTodosLosTratamientos()
             ]);
-            setEventos(evs);
             setResumen(res);
+            setTodosLosTratamientos(trats);
+            await cargarEventos();
+            isFirstLoad.current = false;
         } catch (error) {
             console.log(error);
+        } finally {
+            if (mostrarSpinner) setCargando(false);
         }
     };
 
@@ -101,58 +195,66 @@ const Sanidad = () => {
         }
     };
 
-    const toggleAnimal = (id) => {
-        setForm(prev => ({
-            ...prev,
-            animalesSeleccionados: prev.animalesSeleccionados.includes(id)
-                ? prev.animalesSeleccionados.filter(a => a !== id)
-                : [...prev.animalesSeleccionados, id]
-        }));
-    };
-
-    const abrirModal = () => {
-        setForm({
-            tipo: TIPOS_SANIDAD.VACUNA,
-            alcance: 'individual',
-            animalesSeleccionados: [],
-            objetivoId: null,
-            descripcion: '',
-            dosis: '',
-            fecha: obtenerFechaLocal(),
-            fechaFinal: obtenerFechaLocal(),
-            esTratamiento: false,
-            intervalo: '1',
-        });
-        setBusqueda('');
-        setModalVisible(true);
-    };
-
-    const guardarEvento = async () => {
-        if (form.alcance === 'individual' && form.animalesSeleccionados.length === 0) {
+    const guardarEvento = async (formValues) => {
+        if (formValues.alcance === 'individual' && formValues.animalesSeleccionados.length === 0) {
             mostrarAlerta('error', 'Faltan datos', 'Debes seleccionar al menos un animal');
             return;
         }
-        if (form.alcance === 'lote' && !form.objetivoId) {
+        if (formValues.alcance === 'lote' && !formValues.objetivoId) {
             mostrarAlerta('error', 'Faltan datos', 'Debes seleccionar un lote');
             return;
         }
-        if (!form.descripcion.trim()) {
-            mostrarAlerta('error', 'Faltan datos', 'Debes ingresar una descripción o medicamento');
-            return;
+
+        if (formValues.alcance === 'individual' && formValues.esTratamiento) {
+            if (!formValues.descripcion.trim()) {
+                mostrarAlerta('error', 'Faltan datos', 'El medicamento es obligatorio');
+                return;
+            }
+            if (!formValues.dosis.trim()) {
+                mostrarAlerta('error', 'Faltan datos', 'La dosis por aplicación es obligatoria');
+                return;
+            }
+            if (!formValues.enfermedad.trim()) {
+                mostrarAlerta('error', 'Faltan datos', 'El motivo o enfermedad es obligatorio');
+                return;
+            }
+            if (!formValues.intervalo || !formValues.intervalo.trim()) {
+                mostrarAlerta('error', 'Faltan datos', 'La frecuencia de aplicación es obligatoria');
+                return;
+            }
+            if (!formValues.fecha) {
+                mostrarAlerta('error', 'Faltan datos', 'La fecha de inicio es obligatoria');
+                return;
+            }
+            if (!formValues.fechaFinal) {
+                mostrarAlerta('error', 'Faltan datos', 'La fecha final es obligatoria');
+                return;
+            }
+        } else {
+            if (!formValues.descripcion.trim()) {
+                mostrarAlerta('error', 'Faltan datos', 'Debes ingresar una descripción o medicamento');
+                return;
+            }
         }
 
         try {
-            if (form.alcance === 'lote') {
-                const cantidad = await sanidadService.registrarSanidadLote(form.objetivoId, form.tipo, form.descripcion.trim(), form.fecha);
+            if (formValues.alcance === 'lote') {
+                const cantidad = await sanidadService.registrarSanidadLote(formValues.objetivoId, formValues.tipo, formValues.descripcion.trim(), formValues.fecha);
                 mostrarAlerta('success', 'Lote Registrado', `Se registró para ${cantidad} animales.`);
-            } else if (form.esTratamiento) {
-                const fInicio = new Date(form.fecha + 'T12:00:00');
-                const fFinal = new Date(form.fechaFinal + 'T12:00:00');
+            } else if (formValues.esTratamiento) {
+                const fInicio = new Date(formValues.fecha + 'T12:00:00');
+                const fFinal = new Date(formValues.fechaFinal + 'T12:00:00');
                 if (fFinal < fInicio) {
                     mostrarAlerta('error', 'Error', 'La fecha final no puede ser anterior a la fecha de inicio');
                     return;
                 }
-                const intVal = Math.max(1, parseInt(form.intervalo, 10) || 1);
+                const intVal = Math.max(1, parseInt(formValues.intervalo, 10) || 1);
+
+                if (formValues.fecha === formValues.fechaFinal && intVal > 1) {
+                    mostrarAlerta('error', 'Incongruencia de Fechas', 'El tratamiento no se podrá aplicar según la frecuencia establecida ya que inicia y termina el mismo día.');
+                    return;
+                }
+
                 const msPorDia = 1000 * 60 * 60 * 24;
                 const diasDuracion = Math.floor((fFinal - fInicio) / msPorDia);
                 if (diasDuracion > 0 && intVal > diasDuracion) {
@@ -160,94 +262,220 @@ const Sanidad = () => {
                     return;
                 }
 
-                // Crear tratamiento para cada animal seleccionado
-                for (const animalId of form.animalesSeleccionados) {
-                    await crearTratamiento(animalId, '', form.descripcion.trim(), form.dosis, form.fecha, form.fechaFinal, intVal);
+                for (const animalId of formValues.animalesSeleccionados) {
+                    await crearTratamiento(animalId, formValues.enfermedad.trim(), formValues.descripcion.trim(), formValues.dosis.trim(), formValues.fecha, formValues.fechaFinal, intVal);
                 }
-                notificationService.reprogramarTodo();
-                mostrarAlerta('success', '¡Tratamiento Agendado!', `Se programó para ${form.animalesSeleccionados.length} animal(es).`);
+                mostrarAlerta('success', '¡Tratamiento Agendado!', `Se programó para ${formValues.animalesSeleccionados.length} animal(es).`);
             } else {
-                // Evento simple (vacuna, desparasitación, etc.) para cada animal
-                for (const animalId of form.animalesSeleccionados) {
-                    await sanidadService.registrarSanidadAnimal(animalId, form.tipo, form.descripcion.trim(), form.fecha);
+                for (const animalId of formValues.animalesSeleccionados) {
+                    await sanidadService.registrarSanidadAnimal(animalId, formValues.tipo, formValues.descripcion.trim(), formValues.fecha);
                 }
-                mostrarAlerta('success', '¡Éxito!', `Registrado para ${form.animalesSeleccionados.length} animal(es).`);
+                mostrarAlerta('success', '¡Éxito!', `Registrado para ${formValues.animalesSeleccionados.length} animal(es).`);
             }
             setModalVisible(false);
-            cargarDatos();
+            cargarDatos(false);
         } catch (error) {
             mostrarAlerta('error', 'Error', 'No se pudo guardar el registro');
         }
     };
 
-    const onChangeFecha = (event, selectedDate) => {
+    const handleMarcarDosisCompletada = async (doseId, fechaProgramada) => {
+        if (!selectedTratamiento) return;
+        try {
+            await marcarDosisCompletada(
+                doseId,
+                selectedTratamiento.id,
+                selectedTratamiento.animal_id,
+                selectedTratamiento.medicamento,
+                fechaProgramada
+            );
+            await cargarDatos(false);
+            const updatedTrats = await obtenerTodosLosTratamientos();
+            const freshT = updatedTrats.find(t => t.id === selectedTratamiento.id);
+            setSelectedTratamiento(freshT || null);
+        } catch (err) {
+            console.log("Error al aplicar la dosis:", err);
+        }
+    };
+
+    const handleCancelarTratamiento = async (tratamientoId) => {
+        Alert.alert('Suspender Tratamiento', '¿Deseas suspender este tratamiento? Se cancelarán las dosis pendientes.', [
+            { text: 'No', style: 'cancel' },
+            {
+                text: 'Sí, suspender',
+                style: 'destructive',
+                onPress: async () => {
+                    try {
+                        await cancelarTratamiento(tratamientoId);
+                        await cargarDatos(false);
+                        setSelectedTratamiento(null);
+                        mostrarAlerta('success', 'Tratamiento Suspendido', 'El tratamiento se ha suspendido correctamente.');
+                    } catch (err) {
+                        console.log("Error al suspender el tratamiento:", err);
+                        mostrarAlerta('error', 'Error', 'No se pudo suspender el tratamiento.');
+                    }
+                }
+            }
+        ]);
+    };
+
+    const handleEliminarTratamiento = async (tratamientoId) => {
+        Alert.alert('Eliminar Tratamiento', '¿Estás seguro de eliminar este registro de tratamiento y todas sus dosis programadas? Esta acción no se puede deshacer.', [
+            { text: 'Cancelar', style: 'cancel' },
+            {
+                text: 'Eliminar',
+                style: 'destructive',
+                onPress: async () => {
+                    try {
+                        await eliminarTratamiento(tratamientoId);
+                        await cargarDatos(false);
+                        setSelectedTratamiento(null);
+                        mostrarAlerta('success', 'Tratamiento Eliminado', 'El tratamiento se ha eliminado correctamente.');
+                    } catch (err) {
+                        console.log("Error al eliminar el tratamiento:", err);
+                        mostrarAlerta('error', 'Error', 'No se pudo eliminar el tratamiento.');
+                    }
+                }
+            }
+        ]);
+    };
+
+    // Render list items
+    const renderItem = ({ item }) => {
+        const ui = TIPOS_EVENTO_UI.find(t => t.key === item.tipo_evento) || TIPOS_EVENTO_UI[0];
+        return (
+            <Pressable
+                style={[styles.eventoCard, { borderLeftColor: ui.color, borderLeftWidth: 4 }]}
+                onPress={() => setSelectedEvento(item)}
+            >
+                <View style={[styles.eventoIconBg, { backgroundColor: ui.color + '15' }]}>
+                    <IconComponent family={ui.family} name={ui.icon} size={18} color={ui.color} />
+                </View>
+                <View style={styles.eventoInfo}>
+                    <Text style={styles.eventoTitulo} numberOfLines={1}>{ui.label}: {item.descripcion}</Text>
+                    <Text style={styles.eventoAnimal}>{item.animal_nombre} {item.animal_arete ? `(#${item.animal_arete})` : ''}</Text>
+                </View>
+                <Text style={styles.eventoFecha}>{formatFecha(item.fecha)}</Text>
+            </Pressable>
+        );
+    };
+
+    const renderTratamientoItem = ({ item }) => {
+        const completadas = item.dosis_lista ? item.dosis_lista.filter(d => d.estado === 'completado').length : 0;
+        const total = item.dosis_lista ? item.dosis_lista.length : 0;
+        const progress = total > 0 ? completadas / total : 0;
+
+        let proximaDosisStr = 'Finalizado';
+        if (item.estado === 'activo') {
+            const hoy = obtenerFechaLocal();
+            const proxima = item.dosis_lista?.find(d => d.estado === 'pendiente');
+            if (proxima) {
+                if (proxima.fecha_programada === hoy) {
+                    proximaDosisStr = 'Hoy';
+                } else if (proxima.fecha_programada < hoy) {
+                    proximaDosisStr = `Atrasada (${formatFecha(proxima.fecha_programada)})`;
+                } else {
+                    proximaDosisStr = formatFecha(proxima.fecha_programada);
+                }
+            } else {
+                proximaDosisStr = 'Ninguna';
+            }
+        } else if (item.estado === 'cancelado') {
+            proximaDosisStr = 'Suspendido';
+        }
+
+        return (
+            <Pressable
+                style={[
+                    styles.eventoCard,
+                    { borderLeftColor: item.estado === 'activo' ? '#F59E0B' : item.estado === 'finalizado' ? '#10B981' : '#94A3B8', borderLeftWidth: 4 }
+                ]}
+                onPress={() => setSelectedTratamiento(item)}
+            >
+                <View style={styles.eventoInfo}>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                        <Text style={[styles.eventoTitulo, { color: '#0F766E', flex: 1 }]} numberOfLines={1}>
+                            {item.medicamento}
+                        </Text>
+                        <View style={[
+                            styles.estadoBadgeT,
+                            item.estado === 'activo' ? { backgroundColor: '#F59E0B20' } : item.estado === 'finalizado' ? { backgroundColor: '#10B98120' } : { backgroundColor: '#E2E8F0' }
+                        ]}>
+                            <Text style={[
+                                styles.estadoBadgeTText,
+                                item.estado === 'activo' ? { color: '#F59E0B' } : item.estado === 'finalizado' ? { color: '#10B981' } : { color: '#64748B' }
+                            ]}>
+                                {item.estado.toUpperCase()}
+                            </Text>
+                        </View>
+                    </View>
+
+                    <Text style={{ fontSize: 13, color: '#475569', fontWeight: '600' }}>
+                        Animal: {item.animal_nombre} {item.animal_arete ? `(#${item.animal_arete})` : ''}
+                    </Text>
+                    <Text style={{ fontSize: 13, color: '#64748B', marginTop: 2 }}>
+                        Motivo: {item.enfermedad || 'Tratamiento rutinario'}
+                    </Text>
+
+                    <View style={{ marginTop: 10 }}>
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
+                            <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600' }}>
+                                Progreso: {completadas} de {total} dosis
+                            </Text>
+                            <Text style={{
+                                fontSize: 11,
+                                color: proximaDosisStr === 'Hoy' || proximaDosisStr.startsWith('Atrasada') ? '#EF4444' : '#64748B',
+                                fontWeight: '700'
+                            }}>
+                                Próxima: {proximaDosisStr}
+                            </Text>
+                        </View>
+                        <View style={{ height: 6, backgroundColor: '#E2E8F0', borderRadius: 3, overflow: 'hidden' }}>
+                            <View style={{
+                                width: `${progress * 100}%`,
+                                height: '100%',
+                                backgroundColor: item.estado === 'activo' ? '#F59E0B' : item.estado === 'finalizado' ? '#10B981' : '#94A3B8',
+                                borderRadius: 3
+                            }} />
+                        </View>
+                    </View>
+                </View>
+            </Pressable>
+        );
+    };
+
+    const abrirDatePicker = (modo) => {
+        const base = modo === 'desde'
+            ? (fechaDesde ? parseFecha(fechaDesde) : new Date())
+            : (fechaHasta ? parseFecha(fechaHasta) : new Date());
+        setFechaTemp(base);
+        setShowDatePicker(modo);
+    };
+
+    const handleDateChange = (event, selectedDate) => {
         if (Platform.OS === 'android') {
-            const campo = showDatePicker;
+            const currentMode = showDatePicker;
             setShowDatePicker('');
             if (event.type === 'set' && selectedDate) {
                 const dateStr = obtenerFechaLocal(selectedDate);
-                if (campo === 'fecha') setForm(f => ({ ...f, fecha: dateStr }));
-                if (campo === 'fechaFinal') setForm(f => ({ ...f, fechaFinal: dateStr }));
+                if (currentMode === 'desde') setFechaDesde(dateStr);
+                if (currentMode === 'hasta') setFechaHasta(dateStr);
             }
         } else {
             if (selectedDate) setFechaTemp(selectedDate);
         }
     };
 
-    // Render resumen
-    const renderResumen = () => {
-        if (!resumen) return null;
-        return (
-            <View style={styles.resumenContainer}>
-                <View style={styles.resumenCol}>
-                    <View style={styles.resumenCard}>
-                        <MaterialCommunityIcons name="needle" size={24} color="#3B82F6" />
-                        <Text style={styles.resumenValor}>{resumen.vacunas}</Text>
-                        <Text style={styles.resumenLabel}>Vacunas</Text>
-                    </View>
-                    <View style={styles.resumenCard}>
-                        <FontAwesome name="bug" size={24} color="#8B5CF6" />
-                        <Text style={styles.resumenValor}>{resumen.desparasitaciones}</Text>
-                        <Text style={styles.resumenLabel}>Desparasit.</Text>
-                    </View>
-                </View>
-                <View style={styles.resumenCol}>
-                    <View style={styles.resumenCard}>
-                        <MaterialCommunityIcons name="pill" size={24} color="#F59E0B" />
-                        <Text style={styles.resumenValor}>{resumen.tratamientos}</Text>
-                        <Text style={styles.resumenLabel}>Tratamientos</Text>
-                    </View>
-                    <View style={styles.resumenCard}>
-                        <MaterialCommunityIcons name="hospital-box-outline" size={24} color="#EF4444" />
-                        <Text style={styles.resumenValor}>{resumen.enfermedades}</Text>
-                        <Text style={styles.resumenLabel}>Enfermedades</Text>
-                    </View>
-                </View>
-            </View>
-        );
+    const limpiarFiltroFechas = () => {
+        setFechaDesde(null);
+        setFechaHasta(null);
     };
 
-    // Render event item
-    const renderItem = ({ item }) => {
-        const ui = TIPOS_EVENTO_UI.find(t => t.key === item.tipo_evento) || TIPOS_EVENTO_UI[0];
-        return (
-            <View style={styles.eventoCard}>
-                <View style={[styles.eventoIconBg, { backgroundColor: ui.color + '20' }]}>
-                    <IconComponent family={ui.family} name={ui.icon} size={20} color={ui.color} />
-                </View>
-                <View style={styles.eventoInfo}>
-                    <Text style={styles.eventoTitulo}>{ui.label}: {item.descripcion}</Text>
-                    <Text style={styles.eventoAnimal}>{item.animal_nombre} {item.animal_arete ? `(#${item.animal_arete})` : ''}</Text>
-                </View>
-                <Text style={styles.eventoFecha}>{formatFecha(item.fecha)}</Text>
-            </View>
-        );
+    const getEmptyText = () => {
+        if (!filtroTipo) return "No hay registros sanitarios recientes.";
+        const ui = TIPOS_EVENTO_UI.find(t => t.key === filtroTipo);
+        return `No hay registros de ${ui ? ui.label.toLowerCase() + 's' : 'este tipo'} recientes.`;
     };
-
-    const animalesFiltrados = animales.filter(a =>
-        a.nombre.toLowerCase().includes(busqueda.toLowerCase()) ||
-        (a.arete && a.arete.toLowerCase().includes(busqueda.toLowerCase()))
-    );
 
     const renderFooter = () => {
         if (!eventos || eventos.length <= 5) return null;
@@ -267,251 +495,331 @@ const Sanidad = () => {
         );
     };
 
-    return (
-        <Layout>
-            <View style={styles.header}>
-                <View>
-                    <Text style={styles.headerSubtitle}>Últimos 30 días</Text>
-                </View>
-                <Pressable style={styles.btnNuevo} onPress={abrirModal}>
-                    <FontAwesome name="plus" size={14} color="#fff" />
-                    <Text style={styles.btnNuevoText}>Registro</Text>
-                </Pressable>
-            </View>
+            const filtrando = tabActiva !== tabActivaList || filtroTipo !== filtroTipoList || fechaDesde !== fechaDesdeList || fechaHasta !== fechaHastaList;
 
-            <FlatList
-                data={eventos.slice(0, limiteEventos)}
-                keyExtractor={item => item.id.toString()}
-                ListHeaderComponent={renderResumen}
-                ListFooterComponent={renderFooter}
-                renderItem={renderItem}
-                contentContainerStyle={styles.listContainer}
-                showsVerticalScrollIndicator={false}
-                ListEmptyComponent={<Text style={styles.emptyText}>No hay registros sanitarios recientes.</Text>}
+            return (
+                <Layout>
+                    <View style={styles.header}>
+                        {tabActiva === 'historial' ? (
+                            <View style={styles.headerDateFilter}>
+                                <Pressable
+                                    style={[styles.headerDateBtn, fechaDesde && styles.headerDateBtnActivo]}
+                                    onPress={() => abrirDatePicker('desde')}
+                                >
+                                    <FontAwesome name="calendar" size={11} color={fechaDesde ? '#fff' : '#64748B'} />
+                                    <Text style={[styles.headerDateBtnText, fechaDesde && styles.headerDateBtnTextActivo]} numberOfLines={1}>
+                                        {fechaDesde ? formatFecha(fechaDesde).replace(/\s\d{4}$/, '') : 'Desde'}
+                                    </Text>
+                                </Pressable>
+
+                                <Text style={styles.headerDateSeparator}>a</Text>
+
+                                <Pressable
+                                    style={[styles.headerDateBtn, fechaHasta && styles.headerDateBtnActivo]}
+                                    onPress={() => abrirDatePicker('hasta')}
+                                >
+                                    <FontAwesome name="calendar" size={11} color={fechaHasta ? '#fff' : '#64748B'} />
+                                    <Text style={[styles.headerDateBtnText, fechaHasta && styles.headerDateBtnTextActivo]} numberOfLines={1}>
+                                        {fechaHasta ? formatFecha(fechaHasta).replace(/\s\d{4}$/, '') : 'Hasta'}
+                                    </Text>
+                                </Pressable>
+
+                                {(fechaDesde || fechaHasta) && (
+                                    <Pressable style={styles.headerDateClear} onPress={limpiarFiltroFechas}>
+                                        <FontAwesome name="times-circle" size={16} color="#EF4444" />
+                                    </Pressable>
+                                )}
+                            </View>
+                        ) : (
+                            <View>
+                                <Text style={styles.headerSubtitle}>Tratamientos programados</Text>
+                            </View>
+                        )}
+                        <Pressable style={styles.btnNuevo} onPress={() => setModalVisible(true)}>
+                            <FontAwesome name="plus" size={14} color="#fff" />
+                            <Text style={styles.btnNuevoText}>Registro</Text>
+                        </Pressable>
+                    </View>
+
+                    {/* Selector de Tabs */}
+                    <View style={[styles.tabContainer, { marginHorizontal: 20 }]}>
+                        <Pressable
+                            style={[styles.tabBtn, tabActiva === 'historial' && styles.tabBtnActive]}
+                            onPress={() => setTabActiva('historial')}
+                        >
+                            <MaterialCommunityIcons
+                                name="history"
+                                size={18}
+                                color={tabActiva === 'historial' ? '#10B981' : '#64748B'}
+                            />
+                            <Text style={[styles.tabText, tabActiva === 'historial' && styles.tabTextActive]}>
+                                Historial
+                            </Text>
+                        </Pressable>
+
+                        <Pressable
+                            style={[styles.tabBtn, tabActiva === 'tratamientos' && styles.tabBtnActive]}
+                            onPress={() => setTabActiva('tratamientos')}
+                        >
+                            <MaterialCommunityIcons
+                                name="pill"
+                                size={18}
+                                color={tabActiva === 'tratamientos' ? '#10B981' : '#64748B'}
+                            />
+                            <Text style={[styles.tabText, tabActiva === 'tratamientos' && styles.tabTextActive]}>
+                                Tratamientos ({todosLosTratamientos.filter(t => t.estado === 'activo').length})
+                            </Text>
+                        </Pressable>
+                    </View>
+
+                    {tabActiva === 'historial' && (
+                        <ResumenSanidad
+                            resumen={resumen}
+                            filtroTipo={filtroTipo}
+                            onSelectFiltro={setFiltroTipo}
+                        />
+                    )}
+
+                    {/* Contenido (Loader y lista animada) */}
+                    <View style={styles.content}>
+                        {((cargando && eventos.length === 0 && todosLosTratamientos.length === 0) || filtrando) ? (
+                            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12, marginTop: 50 }}>
+                                <ActivityIndicator size="large" color="#10B981" />
+                                <Text style={{ color: '#64748B', fontSize: 14, fontWeight: '600' }}>Cargando datos...</Text>
+                            </View>
+                        ) : (
+                            <Animated.View style={{ flex: 1, opacity: Animated.multiply(fadeAnim, listFadeAnim) }}>
+                                {tabActivaList === 'historial' ? (
+                                    <FlatList
+                                        data={eventos.slice(0, limiteEventos)}
+                                        keyExtractor={item => item.id.toString()}
+                                        ListFooterComponent={renderFooter}
+                                        renderItem={renderItem}
+                                        contentContainerStyle={styles.listContainer}
+                                        showsVerticalScrollIndicator={false}
+                                        initialNumToRender={8}
+                                        maxToRenderPerBatch={8}
+                                        windowSize={5}
+                                        removeClippedSubviews={true}
+                                        ListEmptyComponent={<Text style={styles.emptyText}>{getEmptyText()}</Text>}
+                                    />
+                                ) : (
+                                    <FlatList
+                                        data={todosLosTratamientos.slice(0, limiteTratamientos)}
+                                        keyExtractor={item => item.id.toString()}
+                                        renderItem={renderTratamientoItem}
+                                        contentContainerStyle={styles.listContainer}
+                                        showsVerticalScrollIndicator={false}
+                                        initialNumToRender={8}
+                                        maxToRenderPerBatch={8}
+                                        windowSize={5}
+                                        removeClippedSubviews={true}
+                                        onEndReached={() => {
+                                            if (limiteTratamientos < todosLosTratamientos.length) {
+                                                setLimiteTratamientos(prev => prev + 10);
+                                            }
+                                        }}
+                                        onEndReachedThreshold={0.4}
+                                        ListEmptyComponent={<Text style={styles.emptyText}>No hay tratamientos registrados.</Text>}
+                                    />
+                                )}
+                            </Animated.View>
+                        )}
+                    </View>
+
+            {/* Modals */}
+            <RegistrarEventoModal
+                visible={modalVisible}
+                onClose={() => setModalVisible(false)}
+                onSave={guardarEvento}
+                animales={animales}
+                lotes={lotes}
             />
 
-            {/* MODAL REGISTRO SANITARIO */}
-            <Modal 
-                visible={modalVisible} 
-                transparent 
-                animationType="slide" 
-                onRequestClose={() => setModalVisible(false)} 
+            {/* DETALLE EVENTO HISTÓRICO */}
+            <Modal
+                visible={selectedEvento !== null}
+                transparent
+                animationType="fade"
+                onRequestClose={() => setSelectedEvento(null)}
                 onShow={configurarNavegacionSistema}
                 statusBarTranslucent={true}
                 navigationBarTranslucent={true}
             >
-                <View style={styles.modalOverlay}>
-                    <View style={styles.modalContent}>
+                <Pressable style={styles.modalOverlay} onPress={() => setSelectedEvento(null)}>
+                    <Pressable style={[styles.modalContent, { paddingBottom: 24 + insets.bottom }]} onPress={e => e.stopPropagation()}>
                         <View style={styles.modalHeader}>
-                            <Text style={styles.modalTitle}>Nuevo Registro Sanitario</Text>
-                            <Pressable onPress={() => setModalVisible(false)} style={styles.btnClose}>
+                            <Text style={styles.modalTitle}>Detalle del Registro</Text>
+                            <Pressable onPress={() => setSelectedEvento(null)} style={styles.btnClose}>
                                 <FontAwesome name="times" size={20} color="#64748B" />
                             </Pressable>
                         </View>
-
-                        <ScrollView showsVerticalScrollIndicator={false}>
-                            {/* Tipo Evento */}
-                            <Text style={styles.label}>Tipo de Evento</Text>
-                            <View style={styles.tiposRow}>
-                                {TIPOS_EVENTO_UI.map(t => (
-                                    <Pressable
-                                        key={t.key}
-                                        style={[styles.tipoBtn, form.tipo === t.key && { backgroundColor: t.color, borderColor: t.color }]}
-                                        onPress={() => setForm({ ...form, tipo: t.key })}
-                                    >
-                                        <IconComponent family={t.family} name={t.icon} size={16} color={form.tipo === t.key ? '#fff' : t.color} />
-                                        <Text style={[styles.tipoBtnText, form.tipo === t.key && { color: '#fff' }]}>{t.label}</Text>
-                                    </Pressable>
-                                ))}
-                            </View>
-
-                            {/* Alcance */}
-                            <Text style={styles.label}>Aplicar a:</Text>
-                            <View style={styles.alcanceRow}>
+                        {selectedEvento && (
+                            <View style={{ gap: 16 }}>
                                 <Pressable
-                                    style={[styles.alcanceBtn, form.alcance === 'individual' && styles.alcanceBtnActivo]}
-                                    onPress={() => setForm({ ...form, alcance: 'individual', animalesSeleccionados: [], objetivoId: null })}
+                                    style={({ pressed }) => [
+                                        styles.detailAnimalRow,
+                                        pressed && { backgroundColor: '#F1F5F9' }
+                                    ]}
+                                    onPress={() => {
+                                        setSelectedEvento(null);
+                                        navigation.navigate('Ganados', {
+                                            screen: 'FichaAnimal',
+                                            params: {
+                                                animal: {
+                                                    id: selectedEvento.animal_id,
+                                                    nombre: selectedEvento.animal_nombre,
+                                                    arete: selectedEvento.animal_arete,
+                                                    imagen: selectedEvento.animal_imagen
+                                                },
+                                                origen: 'Sanidad'
+                                            }
+                                        });
+                                    }}
                                 >
-                                    <MaterialCommunityIcons name="cow" size={20} color={form.alcance === 'individual' ? '#fff' : '#64748B'} />
-                                    <Text style={[styles.alcanceText, form.alcance === 'individual' && { color: '#fff' }]}>Animales</Text>
-                                </Pressable>
-                                <Pressable
-                                    style={[styles.alcanceBtn, form.alcance === 'lote' && styles.alcanceBtnActivo]}
-                                    onPress={() => setForm({ ...form, alcance: 'lote', animalesSeleccionados: [], objetivoId: null })}
-                                >
-                                    <MaterialCommunityIcons name="barn" size={20} color={form.alcance === 'lote' ? '#fff' : '#64748B'} />
-                                    <Text style={[styles.alcanceText, form.alcance === 'lote' && { color: '#fff' }]}>Todo una Especie</Text>
-                                </Pressable>
-                            </View>
-
-                            {/* Selector Objetivo */}
-                            {form.alcance === 'individual' ? (
-                                <View style={styles.selectorContainer}>
-                                    <Text style={styles.label}>Seleccionar Animales ({form.animalesSeleccionados.length})</Text>
-                                    <Pressable style={styles.selectorBtn} onPress={() => setModalFiltroVisible(true)}>
-                                        <Text style={styles.selectorBtnText} numberOfLines={2}>
-                                            {form.animalesSeleccionados.length > 0
-                                                ? form.animalesSeleccionados.map(id => animales.find(a => a.id === id)?.nombre).join(', ')
-                                                : 'Toca para seleccionar...'}
+                                    <Image 
+                                        source={{ uri: selectedEvento.animal_imagen || IMAGEN_DEFAULT }} 
+                                        style={styles.detailAnimalFoto} 
+                                    />
+                                    <View style={{ flex: 1 }}>
+                                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                                            <Text style={styles.detailAnimalNombre}>{selectedEvento.animal_nombre}</Text>
+                                            <FontAwesome name="external-link" size={12} color="#10B981" />
+                                        </View>
+                                        {selectedEvento.animal_arete && (
+                                            <Text style={styles.detailAnimalArete}>Arete: #{selectedEvento.animal_arete}</Text>
+                                        )}
+                                    </View>
+                                    <View style={[
+                                        styles.chipCard,
+                                        {
+                                            backgroundColor: (TIPOS_EVENTO_UI.find(t => t.key === selectedEvento.tipo_evento)?.color || '#64748B') + '15',
+                                            borderColor: TIPOS_EVENTO_UI.find(t => t.key === selectedEvento.tipo_evento)?.color || '#64748B',
+                                            borderWidth: 1,
+                                            elevation: 0
+                                        }
+                                    ]}>
+                                        <Text style={{
+                                            color: TIPOS_EVENTO_UI.find(t => t.key === selectedEvento.tipo_evento)?.color || '#64748B',
+                                            fontWeight: 'bold',
+                                            textTransform: 'capitalize',
+                                            fontSize: 12
+                                        }}>
+                                            {selectedEvento.tipo_evento}
                                         </Text>
-                                        <FontAwesome name="search" size={16} color="#94A3B8" />
-                                    </Pressable>
-                                </View>
-                            ) : (
-                                <View style={styles.selectorContainer}>
-                                    <Text style={styles.label}>Seleccionar Especie</Text>
-                                    <View style={styles.lotesRow}>
-                                        {lotes.map(l => (
-                                            <Pressable
-                                                key={l.id}
-                                                style={[styles.loteBtn, form.objetivoId === l.id && styles.loteBtnActivo]}
-                                                onPress={() => setForm({ ...form, objetivoId: l.id })}
-                                            >
-                                                <Text style={[styles.loteBtnText, form.objetivoId === l.id && { color: '#fff' }]}>{l.nombre}</Text>
-                                            </Pressable>
-                                        ))}
                                     </View>
-                                </View>
-                            )}
-
-                            <Text style={styles.label}>Medicamento o Descripción</Text>
-                            <TextInput
-                                style={styles.input}
-                                placeholder="Ej. Ivermectina 1%, Vacuna Aftosa..."
-                                placeholderTextColor="#94A3B8"
-                                value={form.descripcion}
-                                onChangeText={t => setForm({ ...form, descripcion: t })}
-                            />
-
-                            {form.alcance === 'individual' && (
-                                <Pressable style={[{ flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', marginTop: 16 }, form.esTratamiento && { backgroundColor: '#F59E0B20', borderColor: '#F59E0B' }]} onPress={() => setForm({ ...form, esTratamiento: !form.esTratamiento })}>
-                                    <MaterialCommunityIcons name={form.esTratamiento ? 'checkbox-marked' : 'checkbox-blank-outline'} size={22} color={form.esTratamiento ? '#F59E0B' : '#94A3B8'} />
-                                    <Text style={{ color: form.esTratamiento ? '#F59E0B' : '#64748B', fontWeight: '600', fontSize: 14 }}>Es tratamiento con varios días</Text>
                                 </Pressable>
-                            )}
 
-                            {form.esTratamiento && form.alcance === 'individual' ? (
-                                <>
-                                     <Text style={styles.label}>Dosis por aplicación</Text>
-                                     <TextInput style={styles.input} placeholder="Ej. 20ml" placeholderTextColor="#94A3B8" value={form.dosis} onChangeText={t => setForm({ ...form, dosis: t })} />
-                                     
-                                     <Text style={styles.label}>Frecuencia de aplicación</Text>
-                                     <View style={{ flexDirection: 'row', gap: 8, marginTop: 4, marginBottom: 10 }}>
-                                         <Pressable
-                                             style={[{ flex: 1, paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center' }, 
-                                                      form.intervalo === '1' && { backgroundColor: '#F59E0B', borderColor: '#F59E0B' }]}
-                                             onPress={() => setForm({ ...form, intervalo: '1' })}
-                                         >
-                                             <Text style={[{ fontSize: 13, color: '#64748B', fontWeight: '600' }, form.intervalo === '1' && { color: '#fff' }]}>Diario</Text>
-                                         </Pressable>
-                                         <Pressable
-                                             style={[{ flex: 1, paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center' }, 
-                                                      form.intervalo === '2' && { backgroundColor: '#F59E0B', borderColor: '#F59E0B' }]}
-                                             onPress={() => setForm({ ...form, intervalo: '2' })}
-                                         >
-                                             <Text style={[{ fontSize: 13, color: '#64748B', fontWeight: '600' }, form.intervalo === '2' && { color: '#fff' }]}>Cada 2 días</Text>
-                                         </Pressable>
-                                         <Pressable
-                                             style={[{ flex: 1, paddingVertical: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center' }, 
-                                                      (form.intervalo !== '1' && form.intervalo !== '2') && { backgroundColor: '#F59E0B', borderColor: '#F59E0B' }]}
-                                             onPress={() => setForm({ ...form, intervalo: '3' })}
-                                         >
-                                             <Text style={[{ fontSize: 13, color: '#64748B', fontWeight: '600' }, (form.intervalo !== '1' && form.intervalo !== '2') && { color: '#fff' }]}>Personalizado</Text>
-                                         </Pressable>
-                                     </View>
+                                <View style={styles.detailMedInfo}>
+                                    <Text style={{ fontSize: 14, color: '#64748B', fontWeight: '500' }}>Descripción / Medicamento:</Text>
+                                    <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#1E293B', marginTop: 4 }}>{selectedEvento.descripcion}</Text>
+                                    <Text style={{ fontSize: 14, color: '#64748B', fontWeight: '500', marginTop: 12 }}>Fecha de Aplicación:</Text>
+                                    <Text style={{ fontSize: 15, fontWeight: '600', color: '#1E293B', marginTop: 4 }}>{formatFecha(selectedEvento.fecha)}</Text>
+                                </View>
 
-                                     {(form.intervalo !== '1' && form.intervalo !== '2') && (
-                                         <View style={{ marginBottom: 10 }}>
-                                             <Text style={styles.label}>Repetir cada (días)</Text>
-                                             <TextInput
-                                                 style={styles.input}
-                                                 keyboardType="numeric"
-                                                 placeholder="Ej. 10"
-                                                 placeholderTextColor="#94A3B8"
-                                                 value={form.intervalo}
-                                                 onChangeText={t => setForm({ ...form, intervalo: t.replace(/[^0-9]/g, '') })}
-                                             />
-                                         </View>
-                                     )}
-
-                                     <View style={{ flexDirection: 'row', gap: 10 }}>
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={styles.label}>Fecha Inicio</Text>
-                                            <Pressable style={styles.dateBtn} onPress={() => { setFechaTemp(new Date(form.fecha + 'T12:00:00')); setShowDatePicker('fecha'); }}>
-                                                <FontAwesome name="calendar" size={14} color="#10B981" />
-                                                <Text style={styles.dateText}>{formatFecha(form.fecha)}</Text>
-                                            </Pressable>
-                                        </View>
-                                        <View style={{ flex: 1 }}>
-                                            <Text style={styles.label}>Fecha Final</Text>
-                                            <Pressable style={styles.dateBtn} onPress={() => { setFechaTemp(new Date(form.fechaFinal + 'T12:00:00')); setShowDatePicker('fechaFinal'); }}>
-                                                <FontAwesome name="calendar" size={14} color="#EF4444" />
-                                                <Text style={styles.dateText}>{formatFecha(form.fechaFinal)}</Text>
-                                            </Pressable>
-                                        </View>
-                                    </View>
-                                </>
-                            ) : (
-                                <>
-                                    <Text style={styles.label}>Fecha</Text>
-                                    <Pressable style={styles.dateBtn} onPress={() => { setFechaTemp(new Date(form.fecha + 'T12:00:00')); setShowDatePicker('fecha'); }}>
-                                        <FontAwesome name="calendar" size={16} color="#10B981" />
-                                        <Text style={styles.dateText}>{formatFecha(form.fecha)}</Text>
-                                    </Pressable>
-                                </>
-                            )}
-
-                            <Pressable style={[styles.btnGuardar, form.esTratamiento && { backgroundColor: '#F59E0B' }]} onPress={guardarEvento}>
-                                <Text style={styles.btnGuardarText}>{form.esTratamiento ? 'Agendar Tratamiento' : 'Guardar Registro'}</Text>
-                            </Pressable>
-                        </ScrollView>
-                    </View>
-                </View>
+                                <Pressable
+                                    style={styles.btnEliminarEventoDetalle}
+                                    onPress={() => {
+                                        Alert.alert(
+                                            'Eliminar Registro',
+                                            '¿Estás seguro de eliminar este registro sanitario?',
+                                            [
+                                                { text: 'Cancelar', style: 'cancel' },
+                                                {
+                                                    text: 'Eliminar',
+                                                    style: 'destructive',
+                                                    onPress: async () => {
+                                                        try {
+                                                            await sanidadService.eliminarEvento(selectedEvento.id);
+                                                            await cargarDatos();
+                                                            setSelectedEvento(null);
+                                                        } catch (err) {
+                                                            console.log("Error al eliminar evento:", err);
+                                                        }
+                                                    }
+                                                }
+                                            ]
+                                        );
+                                    }}
+                                >
+                                    <FontAwesome name="trash" size={16} color="#EF4444" />
+                                    <Text style={styles.btnEliminarEventoDetalleText}>Eliminar Registro</Text>
+                                </Pressable>
+                            </View>
+                        )}
+                    </Pressable>
+                </Pressable>
             </Modal>
 
-            <Modal 
-                visible={modalFiltroVisible} 
-                animationType="slide" 
-                onRequestClose={() => setModalFiltroVisible(false)} 
-                onShow={configurarNavegacionSistema}
-                statusBarTranslucent={true}
-                navigationBarTranslucent={true}
-            >
-                <View style={styles.modalFiltroContainer}>
-                    <View style={styles.modalFiltroHeader}>
-                        <Pressable onPress={() => setModalFiltroVisible(false)} style={styles.btnBack}>
-                            <FontAwesome name="arrow-left" size={20} color="#1E293B" />
-                        </Pressable>
-                        <TextInput style={styles.searchInput} placeholder="Buscar por nombre o arete..." value={busqueda} onChangeText={setBusqueda} autoFocus />
-                        <Pressable onPress={() => setModalFiltroVisible(false)} style={{ paddingLeft: 12 }}>
-                            <Text style={{ color: '#10B981', fontWeight: 'bold' }}>Listo ({form.animalesSeleccionados.length})</Text>
-                        </Pressable>
-                    </View>
-                    <FlatList
-                        data={animalesFiltrados}
-                        keyExtractor={item => item.id.toString()}
-                        renderItem={({ item }) => {
-                            const sel = form.animalesSeleccionados.includes(item.id);
-                            return (
-                                <Pressable style={[styles.animalItem, sel && { backgroundColor: '#10B98110' }]} onPress={() => toggleAnimal(item.id)}>
-                                    <MaterialCommunityIcons name={sel ? 'checkbox-marked-circle' : 'checkbox-blank-circle-outline'} size={24} color={sel ? '#10B981' : '#CBD5E1'} />
-                                    <View style={{ marginLeft: 12, flex: 1 }}>
-                                        <Text style={styles.animalItemNombre}>{item.nombre}</Text>
-                                        {item.arete && <Text style={styles.animalItemArete}>Arete: {item.arete}</Text>}
-                                    </View>
-                                    {sel && <FontAwesome name="check" size={16} color="#10B981" />}
-                                </Pressable>
-                            );
-                        }}
-                    />
-                </View>
-            </Modal>
-
-            {Platform.OS === 'android' && showDatePicker !== '' && (
-                <DateTimePicker value={fechaTemp} mode="date" display="calendar" onChange={onChangeFecha} />
-            )}
+            {/* DETALLE DE TRATAMIENTO (TIMELINE REUSABLE) */}
+            <TratamientoDetalleModal
+                visible={selectedTratamiento !== null}
+                selectedTratamiento={selectedTratamiento}
+                onClose={() => setSelectedTratamiento(null)}
+                esInactivo={false}
+                animalInfo={selectedTratamiento ? {
+                    nombre: selectedTratamiento.animal_nombre,
+                    arete: selectedTratamiento.animal_arete,
+                    imagen: selectedTratamiento.animal_imagen,
+                    id: selectedTratamiento.animal_id
+                } : null}
+                onMarcarDosisCompletada={handleMarcarDosisCompletada}
+                onCancelarTratamiento={handleCancelarTratamiento}
+                onEliminarTratamiento={handleEliminarTratamiento}
+                onNavigateToAnimal={(animal) => {
+                    setSelectedTratamiento(null);
+                    navigation.navigate('Ganados', {
+                        screen: 'FichaAnimal',
+                        params: { animal, origen: 'Sanidad' }
+                    });
+                }}
+            />
 
             <AlertaModal visible={alerta.visible} tipo={alerta.tipo} titulo={alerta.titulo} mensaje={alerta.mensaje} onClose={() => setAlerta({ ...alerta, visible: false })} />
+
+            {/* DatePicker para el Filtro por Fecha */}
+            {showDatePicker !== '' && (
+                Platform.OS === 'ios' ? (
+                    <Modal visible={true} transparent={true} animationType="fade">
+                        <View style={styles.pickerModalBg}>
+                            <View style={styles.pickerModalCont}>
+                                <DateTimePicker
+                                    value={fechaTemp}
+                                    mode="date"
+                                    display="spinner"
+                                    onChange={handleDateChange}
+                                />
+                                <View style={styles.pickerAcciones}>
+                                    <Pressable
+                                        style={[styles.btnPicker, { backgroundColor: '#EF4444' }]}
+                                        onPress={() => setShowDatePicker('')}
+                                    >
+                                        <Text style={styles.btnPickerText}>Cancelar</Text>
+                                    </Pressable>
+                                    <Pressable
+                                        style={[styles.btnPicker, { backgroundColor: '#10B981' }]}
+                                        onPress={() => {
+                                            const formatted = obtenerFechaLocal(fechaTemp);
+                                            if (showDatePicker === 'desde') setFechaDesde(formatted);
+                                            if (showDatePicker === 'hasta') setFechaHasta(formatted);
+                                            setShowDatePicker('');
+                                        }}
+                                    >
+                                        <Text style={styles.btnPickerText}>Confirmar</Text>
+                                    </Pressable>
+                                </View>
+                            </View>
+                        </View>
+                    </Modal>
+                ) : (
+                    <DateTimePicker
+                        value={fechaTemp}
+                        mode="date"
+                        display="default"
+                        onChange={handleDateChange}
+                    />
+                )
+            )}
         </Layout>
     );
 };
@@ -526,6 +834,9 @@ const styles = StyleSheet.create({
         paddingHorizontal: 20,
         paddingTop: 10,
         paddingBottom: 10,
+    },
+    content: {
+        flex: 1,
     },
     headerSubtitle: {
         fontSize: 13,
@@ -547,51 +858,29 @@ const styles = StyleSheet.create({
         fontSize: 14,
     },
     listContainer: {
-        padding: 20,
+        paddingVertical: 10,
         paddingBottom: 100,
-    },
-    resumenContainer: {
-        flexDirection: 'row',
-        gap: 12,
-        marginBottom: 24,
-    },
-    resumenCol: {
-        flex: 1,
-        gap: 12,
-    },
-    resumenCard: {
-        backgroundColor: '#fff',
-        borderRadius: 12,
-        padding: 5,
-        alignItems: 'center',
-        borderWidth: 1,
-        borderColor: '#E2E8F0',
-    },
-    resumenValor: {
-        fontSize: 20,
-        fontWeight: 'bold',
-        color: '#1E293B',
-        marginTop: 8,
-    },
-    resumenLabel: {
-        fontSize: 12,
-        color: '#64748B',
-        marginTop: 4,
     },
     eventoCard: {
         flexDirection: 'row',
         alignItems: 'center',
         backgroundColor: '#fff',
-        padding: 12,
-        borderRadius: 12,
-        marginBottom: 10,
+        padding: 16,
+        borderRadius: 16,
+        marginBottom: 12,
+        marginHorizontal: 20,
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.04,
+        shadowRadius: 6,
+        elevation: 0,
         borderWidth: 1,
-        borderColor: '#E2E8F0',
+        borderColor: '#F1F5F9',
     },
     eventoIconBg: {
-        width: 36,
-        height: 36,
-        borderRadius: 18,
+        width: 40,
+        height: 40,
+        borderRadius: 20,
         justifyContent: 'center',
         alignItems: 'center',
         marginRight: 12,
@@ -613,11 +902,13 @@ const styles = StyleSheet.create({
         fontSize: 12,
         color: '#94A3B8',
         fontWeight: '500',
+        alignSelf: 'flex-start',
     },
     emptyText: {
         textAlign: 'center',
         color: '#94A3B8',
         marginTop: 40,
+        paddingHorizontal: 20,
     },
     modalOverlay: {
         flex: 1,
@@ -645,160 +936,178 @@ const styles = StyleSheet.create({
     btnClose: {
         padding: 4,
     },
-    label: {
-        fontSize: 14,
-        fontWeight: '600',
-        color: '#475569',
-        marginBottom: 8,
-        marginTop: 16,
-    },
-    tiposRow: {
+    tabContainer: {
         flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 8,
+        backgroundColor: '#F1F5F9',
+        borderRadius: 14,
+        padding: 4,
+        marginBottom: 16,
     },
-    tipoBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-        borderRadius: 8,
-        borderWidth: 1,
-        gap: 6,
-    },
-    tipoBtnText: {
-        fontSize: 13,
-        fontWeight: '600',
-    },
-    alcanceRow: {
-        flexDirection: 'row',
-        gap: 12,
-    },
-    alcanceBtn: {
+    tabBtn: {
         flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
         paddingVertical: 12,
-        borderRadius: 12,
-        backgroundColor: '#F1F5F9',
-        gap: 8,
+        borderRadius: 10,
+        gap: 6,
     },
-    alcanceBtnActivo: {
-        backgroundColor: '#10B981',
+    tabBtnActive: {
+        backgroundColor: '#FFFFFF',
+        shadowColor: '#0F172A',
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.05,
+        shadowRadius: 3,
+        elevation: 0,
     },
-    alcanceText: {
+    tabText: {
         fontSize: 14,
-        fontWeight: '600',
-        color: '#64748B',
-    },
-    selectorContainer: {
-        marginTop: 8,
-    },
-    selectorBtn: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        backgroundColor: '#F8FAFC',
-        borderWidth: 1,
-        borderColor: '#E2E8F0',
-        padding: 16,
-        borderRadius: 12,
-    },
-    selectorBtnText: {
-        fontSize: 15,
-        color: '#1E293B',
-    },
-    lotesRow: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        gap: 8,
-    },
-    loteBtn: {
-        paddingHorizontal: 16,
-        paddingVertical: 10,
-        borderRadius: 8,
-        backgroundColor: '#F1F5F9',
-    },
-    loteBtnActivo: {
-        backgroundColor: '#3B82F6',
-    },
-    loteBtnText: {
         color: '#64748B',
         fontWeight: '600',
     },
-    input: {
-        backgroundColor: '#F8FAFC',
-        borderWidth: 1,
-        borderColor: '#E2E8F0',
-        borderRadius: 12,
-        padding: 16,
-        fontSize: 15,
+    tabTextActive: {
         color: '#1E293B',
+        fontWeight: '700',
     },
-    dateBtn: {
+    estadoBadgeT: {
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 6,
+    },
+    estadoBadgeTText: {
+        fontSize: 10,
+        fontWeight: '800',
+    },
+    // Detalle Evento
+    detailAnimalRow: {
         flexDirection: 'row',
         alignItems: 'center',
+        padding: 12,
         backgroundColor: '#F8FAFC',
-        borderWidth: 1,
-        borderColor: '#E2E8F0',
-        borderRadius: 12,
-        padding: 16,
+        borderRadius: 16,
+        marginBottom: 16,
         gap: 12,
-        marginBottom: 24,
+        borderWidth: 1,
+        borderColor: '#E2E8F0',
     },
-    dateText: {
-        fontSize: 15,
-        color: '#1E293B',
+    detailAnimalFoto: {
+        width: 50,
+        height: 50,
+        borderRadius: 10,
+        backgroundColor: '#E2E8F0',
     },
-    btnGuardar: {
-        backgroundColor: '#10B981',
-        paddingVertical: 16,
-        borderRadius: 12,
-        alignItems: 'center',
-        marginBottom: 20,
-    },
-    btnGuardarText: {
-        color: '#fff',
+    detailAnimalNombre: {
         fontSize: 16,
         fontWeight: 'bold',
-    },
-    modalFiltroContainer: {
-        flex: 1,
-        backgroundColor: '#F8FAFC',
-    },
-    modalFiltroHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        padding: 20,
-        paddingTop: 50,
-        backgroundColor: '#fff',
-        borderBottomWidth: 1,
-        borderBottomColor: '#E2E8F0',
-    },
-    btnBack: {
-        paddingRight: 16,
-    },
-    searchInput: {
-        flex: 1,
-        fontSize: 16,
         color: '#1E293B',
     },
-    animalItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        padding: 16,
-        backgroundColor: '#fff',
-        borderBottomWidth: 1,
-        borderBottomColor: '#E2E8F0',
-    },
-    animalItemNombre: {
-        fontSize: 16,
-        fontWeight: '600',
-        color: '#1E293B',
-    },
-    animalItemArete: {
-        fontSize: 14,
+    detailAnimalArete: {
+        fontSize: 13,
         color: '#64748B',
-    }
+        marginTop: 2,
+    },
+    chipCard: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 20,
+        backgroundColor: '#fff',
+        borderWidth: 1,
+        borderColor: '#E2E8F0',
+    },
+    detailMedInfo: {
+        backgroundColor: '#F8FAFC',
+        padding: 16,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: '#E2E8F0',
+        marginBottom: 10,
+    },
+    btnEliminarEventoDetalle: {
+        backgroundColor: '#FFF1F2',
+        borderWidth: 1,
+        borderColor: '#FEE2E2',
+        flexDirection: 'row',
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 14,
+        marginVertical: 12,
+        borderRadius: 12,
+        gap: 8,
+    },
+    btnEliminarEventoDetalleText: {
+        color: '#EF4444',
+        fontWeight: 'bold',
+        fontSize: 15,
+    },
+    headerDateFilter: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        flex: 1,
+        marginRight: 10,
+    },
+    headerDateBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: '#F8FAFC',
+        borderWidth: 1,
+        borderColor: '#E2E8F0',
+        paddingVertical: 6,
+        paddingHorizontal: 8,
+        borderRadius: 8,
+        gap: 4,
+        flex: 1,
+        justifyContent: 'center',
+    },
+    headerDateBtnActivo: {
+        backgroundColor: '#3B82F6',
+        borderColor: '#3B82F6',
+    },
+    headerDateBtnText: {
+        fontSize: 11,
+        color: '#64748B',
+        fontWeight: '600',
+    },
+    headerDateBtnTextActivo: {
+        color: '#FFFFFF',
+    },
+    headerDateSeparator: {
+        fontSize: 11,
+        color: '#94A3B8',
+        fontWeight: '600',
+    },
+    headerDateClear: {
+        padding: 4,
+    },
+    pickerModalBg: {
+        flex: 1,
+        backgroundColor: 'rgba(0,0,0,0.4)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    pickerModalCont: {
+        backgroundColor: '#fff',
+        borderRadius: 20,
+        padding: 20,
+        width: 320,
+    },
+    pickerAcciones: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        marginTop: 10,
+    },
+    btnPicker: {
+        flex: 1,
+        padding: 12,
+        borderRadius: 10,
+        alignItems: 'center',
+        marginHorizontal: 5,
+    },
+    btnPickerText: {
+        color: '#fff',
+        fontWeight: '700',
+        fontSize: 14,
+    },
 });

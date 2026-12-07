@@ -1,10 +1,12 @@
 import React from 'react';
 import { Modal, View, Text, Pressable, StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FontAwesome } from '@expo/vector-icons';
 import { tomarFoto, elegirDeGaleria } from '../utils/imagenPicker';
 import { configurarNavegacionSistema } from '../utils/uiUtils';
 
 const ImagePickerModal = ({ visible, onClose, onImageSelected }) => {
+    const insets = useSafeAreaInsets();
     const handleCamera = async () => {
         onClose();
         // Agregamos un pequeño timeout para asegurar que el modal se cierre antes de abrir la cámara nativa
@@ -33,7 +35,7 @@ const ImagePickerModal = ({ visible, onClose, onImageSelected }) => {
             navigationBarTranslucent={true}
         >
             <Pressable style={styles.overlay} onPress={onClose}>
-                <Pressable style={styles.modalContent} onPress={(e) => e.stopPropagation()}>
+                <Pressable style={[styles.modalContent, { paddingBottom: 24 + insets.bottom }]} onPress={(e) => e.stopPropagation()}>
                     <Text style={styles.titulo}>Seleccionar imagen</Text>
                     <Text style={styles.subtitulo}>¿Desde dónde quieres obtener la foto?</Text>
                     

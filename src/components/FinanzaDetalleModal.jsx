@@ -93,7 +93,7 @@ const FinanzaDetalleModal = ({ visible, item, onClose }) => {
                                 <Text style={styles.sectionTitle}>Animales Vendidos ({animales.length})</Text>
 
                                 {cargandoAnimales ? (
-                                    <ActivityIndicator size="small" color="#3B82F6" style={{ marginTop: 10 }} />
+                                    <ActivityIndicator size="small" color="#10B981" style={{ marginTop: 10 }} />
                                 ) : animales.length > 0 ? (
                                     <View style={styles.animalesList}>
                                         {animales.map((animal, index) => (
@@ -136,7 +136,7 @@ const styles = StyleSheet.create({
         maxHeight: '80%',
         borderWidth: 1,
         borderColor: '#E2E8F0',
-        elevation: 10,
+        elevation: 0,
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 10 },
         shadowOpacity: 0.5,

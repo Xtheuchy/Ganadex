@@ -4,8 +4,6 @@ import { FontAwesome } from '@expo/vector-icons';
 // Mapeo de razones a labels legibles
 const RAZONES_LABELS = {
     venta_animal: 'Venta de animal',
-    venta_leche: 'Venta de leche',
-    venta_cria: 'Venta de cría',
     otro_ingreso: 'Otro ingreso',
     alimentacion: 'Alimentación',
     medicina: 'Medicina',
@@ -16,7 +14,7 @@ const RAZONES_LABELS = {
     otro_egreso: 'Otro egreso'
 };
 
-const FinanzaCard = ({ item, onEliminar, onPress }) => {
+const FinanzaCard = ({ item, onEliminar, onEditar, onPress }) => {
     const esIngreso = item.tipo === 'ingreso';
 
     // Formatear fecha
@@ -68,16 +66,30 @@ const FinanzaCard = ({ item, onEliminar, onPress }) => {
                 </Text>
             </View>
 
-            {/* Botón eliminar */}
-            <Pressable
-                style={styles.btnEliminar}
-                onPress={(e) => {
-                    e.stopPropagation();
-                    onEliminar && onEliminar(item);
-                }}
-            >
-                <FontAwesome name="trash" size={18} color="#EF4444" />
-            </Pressable>
+            {/* Acciones */}
+            <View style={styles.accionesContainer}>
+                {/* Botón editar */}
+                <Pressable
+                    style={styles.btnEditar}
+                    onPress={(e) => {
+                        e.stopPropagation();
+                        onEditar && onEditar(item);
+                    }}
+                >
+                    <FontAwesome name="pencil" size={18} color="#0284C7" />
+                </Pressable>
+
+                {/* Botón eliminar */}
+                <Pressable
+                    style={styles.btnEliminar}
+                    onPress={(e) => {
+                        e.stopPropagation();
+                        onEliminar && onEliminar(item);
+                    }}
+                >
+                    <FontAwesome name="trash" size={18} color="#EF4444" />
+                </Pressable>
+            </View>
         </Pressable>
     );
 };
@@ -99,7 +111,7 @@ const styles = StyleSheet.create({
         shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.3,
         shadowRadius: 6,
-        elevation: 2,
+        elevation: 0,
         borderWidth: 1,
         borderColor: '#E2E8F0',
     },
@@ -152,15 +164,30 @@ const styles = StyleSheet.create({
         fontSize: 11,
         color: '#64748B',
     },
+    accionesContainer: {
+        flexDirection: 'row',
+        gap: 6,
+        alignItems: 'center',
+        marginLeft: 10,
+    },
+    btnEditar: {
+        width: 40,
+        height: 40,
+        borderRadius: 10,
+        backgroundColor: 'rgba(2, 132, 199, 0.15)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        borderWidth: 1,
+        borderColor: 'rgba(2, 132, 199, 0.3)',
+    },
     btnEliminar: {
         width: 40,
         height: 40,
         borderRadius: 10,
-        backgroundColor: 'rgba(239, 68, 68, 0.15)',
+        backgroundColor: 'rgba(2, 239, 68, 0.15)'.replace('2, 239, 68', '239, 68, 68'), // rgba(239, 68, 68, 0.15)
         justifyContent: 'center',
         alignItems: 'center',
         borderWidth: 1,
         borderColor: 'rgba(239, 68, 68, 0.3)',
-        marginLeft: 10,
     },
 });

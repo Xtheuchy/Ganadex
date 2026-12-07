@@ -1,7 +1,5 @@
-import { StyleSheet, Text, View } from "react-native"
+import { StyleSheet, View } from "react-native"
 import Header from "../components/Header";
-//Este componente se usa el app.js
-//import Footer from "../components/Footer";
 
 const Layout = ({ children, hideHeader = false }) => {
     return (
@@ -10,7 +8,6 @@ const Layout = ({ children, hideHeader = false }) => {
             <View style={{ flex: 1 }}>
                 {children}
             </View>
-            {/* <Footer /> */}
         </View>
     )
 }
@@ -21,10 +18,4 @@ const styles = StyleSheet.create({
         backgroundColor: "#F8FAFC",
         paddingHorizontal: 15,
     },
-    loadingContainer: {
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-        backgroundColor: '#fff' // O el color que prefieras para el loading
-    }
 })

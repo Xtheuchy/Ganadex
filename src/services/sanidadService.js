@@ -10,16 +10,30 @@ export const TIPOS_SANIDAD = {
 
 export const sanidadService = {
     // 1. Obtener eventos sanitarios recientes
-    obtenerEventosSanitarios: async (limit = 50) => {
+    obtenerEventosSanitarios: async (limit = 50, filtros = {}) => {
         const bd = await getDB();
-        return bd.getAllAsync(`
+        let query = `
             SELECT h.*, a.nombre as animal_nombre, a.arete as animal_arete, a.imagen as animal_imagen
             FROM historial_animal h
             JOIN animales a ON h.animal_id = a.id
             WHERE h.tipo_evento IN ('vacuna', 'enfermedad', 'tratamiento', 'desparasitacion')
-            ORDER BY h.id DESC
-            LIMIT ?
-        `, [limit]);
+        `;
+        const params = [];
+        if (filtros.tipo_evento) {
+            query += ` AND h.tipo_evento = ?`;
+            params.push(filtros.tipo_evento);
+        }
+        if (filtros.fechaDesde) {
+            query += ` AND date(h.fecha) >= date(?)`;
+            params.push(filtros.fechaDesde);
+        }
+        if (filtros.fechaHasta) {
+            query += ` AND date(h.fecha) <= date(?)`;
+            params.push(filtros.fechaHasta);
+        }
+        query += ` ORDER BY h.id DESC LIMIT ?`;
+        params.push(limit);
+        return bd.getAllAsync(query, params);
     },
 
     // 2. Obtener resumen de sanidad (estadísticas simples)
@@ -69,14 +83,16 @@ export const sanidadService = {
         const animales = await bd.getAllAsync('SELECT id FROM animales WHERE tipo_id = ? AND estado = "activo"', [tipoAnimalId]);
         
         let insertados = 0;
-        // Insertar para cada animal
-        for (const animal of animales) {
-            await bd.runAsync(
-                'INSERT INTO historial_animal (animal_id, tipo_evento, fecha, descripcion) VALUES (?, ?, ?, ?)',
-                [animal.id, tipo, fecha, descripcion]
-            );
-            insertados++;
-        }
+        // Insertar para cada animal dentro de una transacción para evitar múltiples commits físicos a disco
+        await bd.withTransactionAsync(async () => {
+            for (const animal of animales) {
+                await bd.runAsync(
+                    'INSERT INTO historial_animal (animal_id, tipo_evento, fecha, descripcion) VALUES (?, ?, ?, ?)',
+                    [animal.id, tipo, fecha, descripcion]
+                );
+                insertados++;
+            }
+        });
         return insertados;
     },
     

@@ -1,7 +1,7 @@
-import { Image, Pressable, StyleSheet, Text, TextInput, View, FlatList, Modal } from "react-native"
+import { Image, Pressable, StyleSheet, Text, TextInput, View, FlatList, Modal, ActivityIndicator, Animated, InteractionManager } from "react-native"
 import Layout from "../Layout/Layout";
 import { FontAwesome } from "@expo/vector-icons";
-import { useEffect, useState, useCallback } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 import { useFocusEffect } from '@react-navigation/native';
 import { animalServicio } from "../services/animalService";
 import TipoAnimalCard from "../components/TipoAnimalCard";
@@ -21,12 +21,18 @@ const Ganados = ({ navigation }) => {
         nombre: '',
         foto: null,
         diasGestacion: '283'
-    })
+    });
 
-    // Estado para el modal de confirmación de eliminación
+    const [cargando, setCargando] = useState(true);
+    const isFirstLoad = useRef(true);
+    const fadeAnim = useRef(new Animated.Value(0)).current;
+    const hasAnimated = useRef(false);
+
     const [modalEliminar, setModalEliminar] = useState(false);
-    const [itemAEliminar, setItemAEliminar] = useState(null)
-    const [modalImagenVisible, setModalImagenVisible] = useState(false);;
+    const [itemAEliminar, setItemAEliminar] = useState(null);
+    const [modalImagenVisible, setModalImagenVisible] = useState(false);
+    const [numAnimales, setNumAnimales] = useState(0);
+    const [textoConfirmacion, setTextoConfirmacion] = useState('');
 
     // Estado para errores de validación
     const [errores, setErrores] = useState({});
@@ -49,15 +55,17 @@ const Ganados = ({ navigation }) => {
     };
 
     //Abre y cierra el modal
-    const handleModal = () => {
-        if (modal) {
-            // Limpiar todo el formulario al cerrar
-            setModificar(false)
-            setErrores({})
-            setTipoAnimal({ id: null, nombre: '', foto: null, diasGestacion: '283' })
-        }
-        setModal(!modal)
-    }
+    const handleModal = useCallback(() => {
+        setModal(prev => {
+            if (prev) {
+                // Limpiar todo el formulario al cerrar
+                setModificar(false)
+                setErrores({})
+                setTipoAnimal({ id: null, nombre: '', foto: null, diasGestacion: '283' })
+            }
+            return !prev;
+        });
+    }, []);
 
     // Función de validación
     const validarFormulario = () => {
@@ -97,18 +105,32 @@ const Ganados = ({ navigation }) => {
 
     //Carga de metodos de la bd
     const cargarTipoAnimales = async () => {
+        if (isFirstLoad.current) {
+            setCargando(true);
+        }
         try {
-            const animales = await animalServicio.obtenerTipos()
-            setTipoAnimales(animales)
+            const animales = await animalServicio.obtenerTipos();
+            setTipoAnimales(animales);
+            isFirstLoad.current = false;
         } catch (error) {
-            alert("Error: No se pudo obtener los animales")
+            alert("Error: No se pudo obtener los animales");
+        } finally {
+            setCargando(false);
         }
     }
 
-    // Cargar inicialmente en segundo plano cuando se monta el componente
+    // Fade-in suave al enfocar o cuando termina la carga
     useEffect(() => {
-        cargarTipoAnimales();
-    }, []);
+        if (!cargando && !hasAnimated.current) {
+            hasAnimated.current = true;
+            fadeAnim.setValue(0);
+            Animated.timing(fadeAnim, {
+                toValue: 1,
+                duration: 500,
+                useNativeDriver: true,
+            }).start();
+        }
+    }, [cargando]);
 
     // Cargar datos y resetear al enfocar
     useFocusEffect(
@@ -122,8 +144,14 @@ const Ganados = ({ navigation }) => {
             setAlerta({ visible: false, tipo: 'info', titulo: '', mensaje: '' });
             setTipoAnimal({ id: null, nombre: '', foto: null, diasGestacion: '283' });
 
-            // Cargar datos
-            cargarTipoAnimales();
+            setCargando(true);
+            const task = InteractionManager.runAfterInteractions(() => {
+                cargarTipoAnimales();
+            });
+
+            return () => {
+                task.cancel();
+            };
         }, [])
     );
 
@@ -158,10 +186,21 @@ const Ganados = ({ navigation }) => {
     }
 
     // Mostrar modal de confirmación para eliminar
-    const mostrarConfirmacionEliminar = (item) => {
-        setItemAEliminar(item);
-        setModalEliminar(true);
-    }
+    const mostrarConfirmacionEliminar = useCallback(async (item) => {
+        try {
+            const count = await animalServicio.contarAnimalesPorTipo(item.id);
+            setNumAnimales(count);
+            setTextoConfirmacion('');
+            setItemAEliminar(item);
+            setModalEliminar(true);
+        } catch (error) {
+            console.log("Error al contar animales para eliminar:", error);
+            setItemAEliminar(item);
+            setNumAnimales(0);
+            setTextoConfirmacion('');
+            setModalEliminar(true);
+        }
+    }, []);
 
     // Confirmar eliminación
     const confirmarEliminar = async () => {
@@ -170,6 +209,8 @@ const Ganados = ({ navigation }) => {
             await cargarTipoAnimales();
             setModalEliminar(false);
             setItemAEliminar(null);
+            setNumAnimales(0);
+            setTextoConfirmacion('');
             mostrarAlerta('success', '¡Eliminado!', 'La especie se eliminó correctamente')
         } catch (error) {
             setModalEliminar(false);
@@ -181,36 +222,39 @@ const Ganados = ({ navigation }) => {
     const cancelarEliminar = () => {
         setModalEliminar(false);
         setItemAEliminar(null);
+        setNumAnimales(0);
+        setTextoConfirmacion('');
     }
 
     //Modificar tipo de animal 
-    const modificarTipo = async (item) => {
+    const modificarTipo = useCallback(async (item) => {
         setModificar(true)
         handleModal()
-        setTipoAnimal({ 
-            id: item.id, 
-            nombre: item.nombre, 
+        setTipoAnimal({
+            id: item.id,
+            nombre: item.nombre,
             foto: item.imagen,
             diasGestacion: item.dias_gestacion ? item.dias_gestacion.toString() : '283'
         })
-    }
-
+    }, [handleModal]);
 
 
     // Navegar al detalle del tipo de animal
-    const irATipoDetalle = (item) => {
+    const irATipoDetalle = useCallback((item) => {
         navigation.navigate('GanadoDetalle', { tipoAnimal: item });
-    };
+    }, [navigation]);
 
     // Renderizar cada tipo de animal usando el componente de card
-    const renderItem = ({ item }) => (
+    const renderItem = useCallback(({ item }) => (
         <TipoAnimalCard
             item={item}
             onEliminar={mostrarConfirmacionEliminar}
             onEditar={modificarTipo}
             onPress={irATipoDetalle}
         />
-    );
+    ), [mostrarConfirmacionEliminar, modificarTipo, irATipoDetalle]);
+
+    const esConfirmacionValida = !itemAEliminar || numAnimales === 0 || (textoConfirmacion.trim().toLowerCase() === itemAEliminar.nombre.trim().toLowerCase());
 
     return (
         <Layout>
@@ -224,17 +268,30 @@ const Ganados = ({ navigation }) => {
                         Registrar nueva especie
                     </Text>
                 </Pressable>
-                <FlatList
-                    data={tipoAnimales}
-                    keyExtractor={(item) => item.id.toString()}
-                    renderItem={renderItem}
-                    contentContainerStyle={{ paddingBottom: 120 }}
-                    ListEmptyComponent={
-                        <Text style={{ color: '#64748B', textAlign: 'center', marginTop: 20 }}>
-                            No hay especies registradas.
-                        </Text>
-                    }
-                />
+                {(cargando && tipoAnimales.length === 0) ? (
+                    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+                        <ActivityIndicator size="large" color="#10B981" />
+                        <Text style={{ color: '#64748B', marginTop: 10 }}>Cargando especies...</Text>
+                    </View>
+                ) : (
+                    <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
+                        <FlatList
+                            data={tipoAnimales}
+                            keyExtractor={(item) => item.id.toString()}
+                            renderItem={renderItem}
+                            contentContainerStyle={{ paddingBottom: 120 }}
+                            initialNumToRender={8}
+                            maxToRenderPerBatch={8}
+                            windowSize={5}
+                            removeClippedSubviews={true}
+                            ListEmptyComponent={
+                                <Text style={{ color: '#64748B', textAlign: 'center', marginTop: 20 }}>
+                                    No hay especies registradas.
+                                </Text>
+                            }
+                        />
+                    </Animated.View>
+                )}
                 {/* Modal de registro/modificación */}
                 <Modal
                     visible={modal}
@@ -371,8 +428,28 @@ const Ganados = ({ navigation }) => {
 
                             {/* Mensaje */}
                             <Text style={styles.mensajeConfirmacion}>
-                                {itemAEliminar ? `Se eliminará "${itemAEliminar.nombre}" y todos sus animales asociados. Esta acción no se puede deshacer.` : ''}
+                                {itemAEliminar
+                                    ? numAnimales > 0
+                                        ? `Se eliminará "${itemAEliminar.nombre}" y todos sus ${numAnimales} animales asociados. Esta acción no se puede deshacer.`
+                                        : `Se eliminará "${itemAEliminar.nombre}" de la aplicación. Esta acción no se puede deshacer.`
+                                    : ''}
                             </Text>
+
+                            {numAnimales > 0 && itemAEliminar && (
+                                <View style={{ width: '100%' }}>
+                                    <Text style={styles.textoInstruccionConfirmacion}>
+                                        Escribe el nombre de la especie <Text style={{ fontWeight: 'bold', color: '#1E293B' }}>"{itemAEliminar.nombre}"</Text> para confirmar:
+                                    </Text>
+                                    <TextInput
+                                        style={styles.inputConfirmacion}
+                                        placeholder="Nombre de la especie"
+                                        value={textoConfirmacion}
+                                        onChangeText={setTextoConfirmacion}
+                                        autoCapitalize="none"
+                                        autoCorrect={false}
+                                    />
+                                </View>
+                            )}
 
                             {/* Botones */}
                             <View style={styles.botonesConfirmacion}>
@@ -384,8 +461,9 @@ const Ganados = ({ navigation }) => {
                                 </Pressable>
 
                                 <Pressable
-                                    style={styles.btnEliminar}
+                                    style={[styles.btnEliminar, !esConfirmacionValida && styles.btnEliminarDeshabilitado]}
                                     onPress={confirmarEliminar}
+                                    disabled={!esConfirmacionValida}
                                 >
                                     <FontAwesome name="trash" size={16} color="#fff" />
                                     <Text style={styles.textoEliminar}>Eliminar</Text>
@@ -404,7 +482,7 @@ const Ganados = ({ navigation }) => {
                 mensaje={alerta.mensaje}
                 onClose={cerrarAlerta}
             />
-            
+
             <ImagePickerModal
                 visible={modalImagenVisible}
                 onClose={() => setModalImagenVisible(false)}
@@ -621,5 +699,27 @@ const styles = StyleSheet.create({
         width: 100,
         height: 100,
         borderRadius: 8,
+    },
+    btnEliminarDeshabilitado: {
+        backgroundColor: '#FDA4AF',
+    },
+    textoInstruccionConfirmacion: {
+        fontSize: 13,
+        color: '#64748B',
+        textAlign: 'center',
+        marginBottom: 8,
+    },
+    inputConfirmacion: {
+        width: '100%',
+        backgroundColor: '#F8FAFC',
+        borderRadius: 8,
+        color: '#1E293B',
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderWidth: 1,
+        borderColor: '#E2E8F0',
+        marginBottom: 18,
+        textAlign: 'center',
+        fontSize: 15,
     },
 });

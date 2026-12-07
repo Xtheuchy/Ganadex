@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { StyleSheet, Text, View, ScrollView, TouchableOpacity, Dimensions, Image } from 'react-native';
-import { FontAwesome5, MaterialCommunityIcons, Ionicons } from "@expo/vector-icons";
+import React, { useEffect, useState, useRef } from 'react';
+import { StyleSheet, Text, View, ScrollView, Image, DeviceEventEmitter, TouchableOpacity, Animated, ActivityIndicator, InteractionManager } from 'react-native';
+import { MaterialCommunityIcons, Ionicons } from "@expo/vector-icons";
 import Layout from '../Layout/Layout';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect } from '@react-navigation/native';
@@ -8,10 +8,8 @@ import { animalIndividualServicio } from '../services/animalIndividualService';
 import { finanzasServicio } from '../services/finanzasService';
 import { configService } from '../services/configService';
 import { obtenerDosisPendientes, marcarDosisCompletada } from '../services/tratamientoService';
-import { notificationService } from '../services/notificationService';
-import { formatFecha } from '../utils/dateUtils';
 
-const { width } = Dimensions.get('window');
+import { formatFecha } from '../utils/dateUtils';
 
 export default function Inicio({ navigation }) {
   const [totalAnimales, setTotalAnimales] = useState(0);
@@ -19,22 +17,67 @@ export default function Inicio({ navigation }) {
   const [alertas, setAlertas] = useState([]);
   const [dosisPendientes, setDosisPendientes] = useState([]);
   const [resumen, setResumen] = useState({ ingresos: 0, egresos: 0, balance: 0 });
-  const [nombreGranja, setNombreGranja] = useState('Ganadero');
+  const [nombreGranja, setNombreGranja] = useState(
+    configService.obtenerConfiguracionSincrona('NOMBRE_GRANJA') || 'Ganadero'
+  );
+  const [cargando, setCargando] = useState(true);
+  const fadeAnim = useRef(new Animated.Value(0)).current;
+  const hasAnimated = useRef(false);
+
+  // Fade-in cuando termina la carga la primera vez
+  useEffect(() => {
+    if (!cargando && !hasAnimated.current) {
+      hasAnimated.current = true;
+      fadeAnim.setValue(0);
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 500,
+        useNativeDriver: true,
+      }).start();
+    }
+  }, [cargando]);
+
+  // Pre-cargar el resto de las pestañas en segundo plano al iniciar la app
+  useEffect(() => {
+    if (navigation && typeof navigation.preload === 'function') {
+      const timer = setTimeout(() => {
+        navigation.preload('Ganados');
+        navigation.preload('Sanidad');
+        navigation.preload('Reproduccion');
+        navigation.preload('Finanzas');
+      }, 150);
+      return () => clearTimeout(timer);
+    }
+  }, [navigation]);
+
+  // Escuchar cambios en la configuración global del nombre
+  useEffect(() => {
+    const handleConfigChange = () => {
+      const nombre = configService.obtenerConfiguracionSincrona('NOMBRE_GRANJA');
+      setNombreGranja(nombre || 'Ganadero');
+    };
+    const sub = DeviceEventEmitter.addListener('CONFIG_CHANGED', handleConfigChange);
+    return () => sub.remove();
+  }, []);
 
   useFocusEffect(
     React.useCallback(() => {
-      cargarDatos();
+      setCargando(true);
+      const task = InteractionManager.runAfterInteractions(() => {
+        cargarDatos();
+      });
+      return () => task.cancel();
     }, [])
   );
 
-  const cargarDatos = async () => {
+  const cargarDatos = async (mostrarSpinner = true) => {
+    if (mostrarSpinner) setCargando(true);
     try {
       const ahora = new Date();
-      const [total, proximosPartos, resumenMensual, nombre, dosis, especies] = await Promise.all([
+      const [total, proximosPartos, resumenMensual, dosis, especies] = await Promise.all([
         animalIndividualServicio.contarTotalAnimales(),
         animalIndividualServicio.obtenerProximosPartos(),
         finanzasServicio.obtenerResumenMensual(ahora.getFullYear(), ahora.getMonth() + 1),
-        configService.obtenerConfiguracion('NOMBRE_GRANJA'),
         obtenerDosisPendientes(),
         animalIndividualServicio.contarAnimalesPorEspecie()
       ]);
@@ -43,35 +86,34 @@ export default function Inicio({ navigation }) {
       setResumen(resumenMensual);
       setDosisPendientes(dosis);
       setEspeciesConteo(especies);
-      if (nombre) setNombreGranja(nombre);
     } catch (error) {
       console.log('Error cargando datos', error);
+    } finally {
+      if (mostrarSpinner) setCargando(false);
     }
   };
 
   const completarDosis = async (dosisId, tratamientoId, animalId, medicamento, fechaProgramada) => {
     try {
       await marcarDosisCompletada(dosisId, tratamientoId, animalId, medicamento, fechaProgramada);
-      cargarDatos(); // recargar
-      notificationService.reprogramarTodo();
+      cargarDatos(false); // recargar de forma silenciosa sin spinner
     } catch (e) {
       console.log('Error al completar dosis', e);
     }
   };
 
-  // Botones de Acción Rápida
-  const QuickAction = ({ icon, label, color, onPress }) => (
-    <TouchableOpacity style={styles.actionBtn} onPress={onPress}>
-      <View style={[styles.actionIcon, { backgroundColor: color + '20' }]}>
-        <MaterialCommunityIcons name={icon} size={28} color={color} />
-      </View>
-      <Text style={styles.actionLabel}>{label}</Text>
-    </TouchableOpacity>
-  );
+
 
   return (
     <Layout>
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 100 }}>
+      {(cargando && totalAnimales === 0 && especiesConteo.length === 0) ? (
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', gap: 12 }}>
+          <ActivityIndicator size="large" color="#10B981" />
+          <Text style={{ color: '#64748B', fontSize: 14, fontWeight: '600' }}>Cargando datos...</Text>
+        </View>
+      ) : (
+        <Animated.View style={{ flex: 1, opacity: fadeAnim }}>
+        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 100 }}>
 
         {/* HEADER SIMPLE */}
         <View style={styles.header}>
@@ -236,6 +278,8 @@ export default function Inicio({ navigation }) {
         )}
 
       </ScrollView>
+        </Animated.View>
+      )}
     </Layout>
   );
 }
@@ -257,28 +301,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#94A3B8',
   },
-  profileBtn: {
-    padding: 10,
-    backgroundColor: '#1E293B',
-    borderRadius: 12,
-  },
-  avatarImage: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    borderWidth: 2,
-    borderColor: '#3B82F6',
-  },
-  avatarPlaceholder: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    backgroundColor: '#334155',
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 2,
-    borderColor: '#1E293B',
-  },
+
 
   // Main Card
   mainCard: {
@@ -292,7 +315,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.15,
     shadowRadius: 12,
-    elevation: 6,
+    elevation: 0,
   },
   mainCardLabel: {
     color: 'rgba(255, 255, 255, 0.85)',
@@ -344,7 +367,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.02,
     shadowRadius: 4,
-    elevation: 2,
+    elevation: 0,
   },
   statIcon: {
     width: 34,
@@ -382,7 +405,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.03,
     shadowRadius: 6,
-    elevation: 2,
+    elevation: 0,
   },
   alertIconBox: {
     width: 40,
@@ -418,7 +441,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.2,
     shadowRadius: 4,
-    elevation: 3,
+    elevation: 0,
   },
   emptyState: {
     alignItems: 'center',
@@ -452,7 +475,7 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.03,
     shadowRadius: 6,
-    elevation: 2,
+    elevation: 0,
     marginBottom: 10,
   },
   especieImg: {

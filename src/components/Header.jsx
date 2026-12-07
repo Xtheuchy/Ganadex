@@ -1,27 +1,42 @@
-import { Pressable, StyleSheet, View, Text, Image } from "react-native";
+import { Pressable, StyleSheet, View, Text, Image, DeviceEventEmitter } from "react-native";
 import { FontAwesome } from "@expo/vector-icons";
-import { useNavigation, useFocusEffect } from "@react-navigation/native";
-import { useState, useCallback } from "react";
+import { useNavigation } from "@react-navigation/native";
+import React, { useState, useEffect } from "react";
 import { configService } from "../services/configService";
 
-const Header = () => {
+const Header = React.memo(() => {
     const navigation = useNavigation();
-    const [nombreGranja, setNombreGranja] = useState('Resumen de la granja');
-    const [imagenGranja, setImagenGranja] = useState(null);
-
-    useFocusEffect(
-        useCallback(() => {
-            const cargarConfiguracion = async () => {
-                const [nombre, imagen] = await Promise.all([
-                    configService.obtenerConfiguracion('NOMBRE_GRANJA'),
-                    configService.obtenerConfiguracion('IMAGEN_GRANJA')
-                ]);
-                if (nombre) setNombreGranja(nombre);
-                if (imagen) setImagenGranja(imagen);
-            };
-            cargarConfiguracion();
-        }, [])
+    const [nombreGranja, setNombreGranja] = useState(
+        configService.obtenerConfiguracionSincrona('NOMBRE_GRANJA') || 'Resumen de la granja'
     );
+    const [imagenGranja, setImagenGranja] = useState(
+        configService.obtenerConfiguracionSincrona('IMAGEN_GRANJA') || null
+    );
+
+    useEffect(() => {
+        let isMounted = true;
+        const cargarConfiguracion = async () => {
+            const [nombre, imagen] = await Promise.all([
+                configService.obtenerConfiguracion('NOMBRE_GRANJA'),
+                configService.obtenerConfiguracion('IMAGEN_GRANJA')
+            ]);
+            if (isMounted) {
+                setNombreGranja(nombre || 'Resumen de la granja');
+                setImagenGranja(imagen || null);
+            }
+        };
+
+        cargarConfiguracion();
+
+        const subscription = DeviceEventEmitter.addListener('CONFIG_CHANGED', () => {
+            cargarConfiguracion();
+        });
+
+        return () => {
+            isMounted = false;
+            subscription.remove();
+        };
+    }, []);
 
     const obtenerSaludo = () => {
         const hora = new Date().getHours();
@@ -38,6 +53,7 @@ const Header = () => {
                     <Image
                         source={{ uri: imagenGranja }}
                         style={styles.logoGranja}
+                        fadeDuration={0}
                     />
                 ) : (
                     <View style={styles.logoPlaceholder}>
@@ -56,7 +72,7 @@ const Header = () => {
             </Pressable>
         </View>
     );
-};
+});
 
 export default Header;
 

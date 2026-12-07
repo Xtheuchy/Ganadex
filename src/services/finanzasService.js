@@ -1,4 +1,5 @@
 import { getDB } from "../database/bd";
+import { DeviceEventEmitter } from "react-native";
 
 // Constantes de tipos
 export const TIPOS_FINANZA = {
@@ -10,9 +11,6 @@ export const TIPOS_FINANZA = {
 export const RAZONES_FINANZA = {
     // Ingresos
     VENTA_ANIMAL: { key: 'venta_animal', tipo: 'ingreso', label: 'Venta de animal', vinculaAnimal: true },
-    VENTA_LECHE: { key: 'venta_leche', tipo: 'ingreso', label: 'Venta de leche', vinculaAnimal: false },
-    VENTA_QUESO: { key: 'venta_queso', tipo: 'ingreso', label: 'Venta de queso', vinculaAnimal: false },
-    VENTA_CRIA: { key: 'venta_cria', tipo: 'ingreso', label: 'Venta de cría', vinculaAnimal: true },
     OTRO_INGRESO: { key: 'otro_ingreso', tipo: 'ingreso', label: 'Otro ingreso', vinculaAnimal: false },
     // Egresos
     ALIMENTACION: { key: 'alimentacion', tipo: 'egreso', label: 'Alimentación', vinculaAnimal: false },
@@ -33,31 +31,45 @@ export const obtenerRazonesPorTipo = (tipo) => {
 export const crearFinanza = async (tipo, razon, monto, descripcion, fecha, animalesIds = []) => {
     try {
         const bd = await getDB();
+        let finanzaId;
+        let seResolvioVenta = false;
 
-        // Insertar finanza
-        const result = await bd.runAsync(
-            'INSERT INTO finanzas (tipo, razon, monto, descripcion, fecha) VALUES (?, ?, ?, ?, ?)',
-            tipo, razon, monto, descripcion, fecha || new Date().toISOString()
-        );
+        await bd.withTransactionAsync(async () => {
+            // Insertar finanza
+            const result = await bd.runAsync(
+                'INSERT INTO finanzas (tipo, razon, monto, descripcion, fecha) VALUES (?, ?, ?, ?, ?)',
+                tipo, razon, monto, descripcion, fecha || new Date().toISOString()
+            );
 
-        const finanzaId = result.lastInsertRowId;
+            finanzaId = result.lastInsertRowId;
 
-        // Insertar relaciones con animales si existen
-        if (animalesIds && animalesIds.length > 0) {
-            for (const animalId of animalesIds) {
-                await bd.runAsync(
-                    'INSERT INTO finanzas_animales (finanza_id, animal_id) VALUES (?, ?)',
-                    finanzaId, animalId
-                );
-
-                // Si es una venta de animal, cambiamos el estado del animal a "vendido"
-                if (razon === 'venta_animal') {
+            // Insertar relaciones con animales si existen
+            if (animalesIds && animalesIds.length > 0) {
+                for (const animalId of animalesIds) {
                     await bd.runAsync(
-                        'UPDATE animales SET estado = "vendido" WHERE id = ?',
-                        animalId
+                        'INSERT INTO finanzas_animales (finanza_id, animal_id) VALUES (?, ?)',
+                        finanzaId, animalId
                     );
+
+                    // Si es una venta de animal, cambiamos el estado del animal a "vendido"
+                    if (razon === 'venta_animal') {
+                        await bd.runAsync(
+                            'UPDATE animales SET estado = "vendido" WHERE id = ?',
+                            animalId
+                        );
+                        // Cancelar gestaciones activas para este animal vendido
+                        await bd.runAsync(
+                            `UPDATE gestacion SET estado = 'cancelado' WHERE animal_id = ? AND estado IN ('pendiente', 'confirmado')`,
+                            animalId
+                        );
+                        seResolvioVenta = true;
+                    }
                 }
             }
+        });
+
+        if (seResolvioVenta) {
+            DeviceEventEmitter.emit('REPROGRAM_NOTIFICATIONS');
         }
 
         return finanzaId;
@@ -141,7 +153,90 @@ export const obtenerAnimalesDeFinanza = async (finanzaId) => {
 export const eliminarFinanza = async (id) => {
     try {
         const bd = await getDB();
-        await bd.runAsync('DELETE FROM finanzas WHERE id = ?', id);
+        let seResolvioVenta = false;
+
+        await bd.withTransactionAsync(async () => {
+            // Obtener la finanza y sus animales asociados para restaurar estado si era venta
+            const finanza = await bd.getFirstAsync('SELECT * FROM finanzas WHERE id = ?', id);
+            const animalesAsociados = await bd.getAllAsync('SELECT animal_id FROM finanzas_animales WHERE finanza_id = ?', id);
+
+            if (finanza && finanza.razon === 'venta_animal') {
+                for (const ant of animalesAsociados) {
+                    await bd.runAsync('UPDATE animales SET estado = "activo" WHERE id = ?', ant.animal_id);
+                }
+                seResolvioVenta = true;
+            }
+
+            // Eliminar la finanza (la relación se elimina en cascada)
+            await bd.runAsync('DELETE FROM finanzas WHERE id = ?', id);
+        });
+
+        if (seResolvioVenta) {
+            DeviceEventEmitter.emit('REPROGRAM_NOTIFICATIONS');
+        }
+
+        return true;
+    } catch (error) {
+        throw error;
+    }
+};
+
+// 7.- Actualizar finanza
+export const actualizarFinanza = async (id, tipo, razon, monto, descripcion, fecha, animalesIds = []) => {
+    try {
+        const bd = await getDB();
+        let seResolvioVenta = false;
+
+        await bd.withTransactionAsync(async () => {
+            // 1. Obtener la finanza y sus animales anteriores para revertir cambios de estado si era venta_animal
+            const finanzaAnterior = await bd.getFirstAsync('SELECT * FROM finanzas WHERE id = ?', id);
+            const animalesAnteriores = await bd.getAllAsync('SELECT animal_id FROM finanzas_animales WHERE finanza_id = ?', id);
+
+            // Si la razón anterior era venta_animal, restaurar los animales anteriores a 'activo'
+            if (finanzaAnterior && finanzaAnterior.razon === 'venta_animal') {
+                for (const ant of animalesAnteriores) {
+                    await bd.runAsync('UPDATE animales SET estado = "activo" WHERE id = ?', ant.animal_id);
+                }
+                seResolvioVenta = true;
+            }
+
+            // 2. Actualizar la finanza
+            await bd.runAsync(
+                'UPDATE finanzas SET tipo = ?, razon = ?, monto = ?, descripcion = ?, fecha = ? WHERE id = ?',
+                tipo, razon, monto, descripcion, fecha, id
+            );
+
+            // 3. Eliminar relaciones antiguas de animales
+            await bd.runAsync('DELETE FROM finanzas_animales WHERE finanza_id = ?', id);
+
+            // 4. Insertar las nuevas relaciones e implementar lógica de venta
+            if (animalesIds && animalesIds.length > 0) {
+                for (const animalId of animalesIds) {
+                    await bd.runAsync(
+                        'INSERT INTO finanzas_animales (finanza_id, animal_id) VALUES (?, ?)',
+                        id, animalId
+                    );
+
+                    if (razon === 'venta_animal') {
+                        await bd.runAsync(
+                            'UPDATE animales SET estado = "vendido" WHERE id = ?',
+                            animalId
+                        );
+                        await bd.runAsync(
+                            `UPDATE gestacion SET estado = 'cancelado' WHERE animal_id = ? AND estado IN ('pendiente', 'confirmado')`,
+                            animalId
+                        );
+                        seResolvioVenta = true;
+                    }
+                }
+            }
+        });
+
+        // Si se resolvió venta o si antes era venta, reprogramar notificaciones
+        if (seResolvioVenta) {
+            DeviceEventEmitter.emit('REPROGRAM_NOTIFICATIONS');
+        }
+
         return true;
     } catch (error) {
         throw error;
@@ -155,7 +250,9 @@ export const finanzasServicio = {
     obtenerResumenMensual,
     obtenerAnimalesDeFinanza,
     eliminarFinanza,
+    actualizarFinanza,
     obtenerRazonesPorTipo,
     TIPOS_FINANZA,
     RAZONES_FINANZA
 };
+

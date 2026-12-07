@@ -37,7 +37,7 @@ export const calcularEtapa = (meses) => {
 export const obtenerFichaCompleta = async (animalId) => {
     const bd = await getDB();
 
-    const [animal, historial, pesos, gestaciones] = await Promise.all([
+    const [animal, historial, pesos, gestaciones, totalCriasResult] = await Promise.all([
         bd.getFirstAsync(
             `SELECT a.*,
                     p.nombre AS padre_nombre, p.arete AS padre_arete, p.imagen AS padre_imagen,
@@ -61,8 +61,20 @@ export const obtenerFichaCompleta = async (animalId) => {
         bd.getAllAsync(
             `SELECT * FROM gestacion WHERE animal_id = ? ORDER BY fecha_inicio DESC, id DESC LIMIT 5`,
             animalId
+        ),
+        bd.getFirstAsync(
+            `SELECT 
+                (SELECT COUNT(*) FROM animales WHERE madre_id = ?) as total_crias_madre,
+                (SELECT COUNT(*) FROM animales WHERE padre_id = ?) as total_crias_padre`,
+            animalId, animalId
         )
     ]);
+
+    if (animal) {
+        animal.total_crias = animal.genero === 'hembra' 
+            ? (totalCriasResult?.total_crias_madre || 0) 
+            : (totalCriasResult?.total_crias_padre || 0);
+    }
 
     return { animal, historial, pesos, gestaciones };
 };
@@ -71,6 +83,17 @@ export const obtenerFichaCompleta = async (animalId) => {
 
 export const registrarPeso = async (animalId, pesoKg, fecha, observaciones = null) => {
     const bd = await getDB();
+    
+    // Validar si ya existe un registro de peso para este animal en la misma fecha
+    const existe = await bd.getFirstAsync(
+        'SELECT id FROM historial_peso WHERE animal_id = ? AND fecha = ?',
+        animalId,
+        fecha
+    );
+    if (existe) {
+        throw new Error('Ya se registró un peso para este animal en la fecha seleccionada');
+    }
+
     const result = await bd.runAsync(
         'INSERT INTO historial_peso (animal_id, fecha, peso_kg, observaciones) VALUES (?, ?, ?, ?)',
         animalId, fecha, pesoKg, observaciones
@@ -128,6 +151,30 @@ export const eliminarEventoHistorial = async (id) => {
     return bd.runAsync('DELETE FROM historial_animal WHERE id = ?', [id]);
 };
 
+export const obtenerCriasPorProgenitor = async (progenitorId, genero, query = '', limit = 20, offset = 0) => {
+    const bd = await getDB();
+    const campo = genero === 'hembra' ? 'madre_id' : 'padre_id';
+    
+    let sql = `
+        SELECT a.*, ta.nombre as tipo_nombre
+        FROM animales a
+        LEFT JOIN tipo_animales ta ON a.tipo_id = ta.id
+        WHERE a.${campo} = ?
+    `;
+    const params = [progenitorId];
+    
+    if (query.trim() !== '') {
+        sql += ` AND (a.nombre LIKE ? OR a.arete LIKE ? OR a.raza LIKE ?)`;
+        const q = `%${query.trim()}%`;
+        params.push(q, q, q);
+    }
+    
+    sql += ` ORDER BY a.nombre COLLATE NOCASE LIMIT ? OFFSET ?`;
+    params.push(limit, offset);
+    
+    return bd.getAllAsync(sql, params);
+};
+
 export const fichaServicio = {
     obtenerFichaCompleta,
     registrarPeso,
@@ -139,4 +186,5 @@ export const fichaServicio = {
     calcularMeses,
     calcularEdadTexto,
     calcularEtapa,
+    obtenerCriasPorProgenitor,
 };

@@ -1,7 +1,11 @@
 import React from 'react';
-import { View, Text, Image, Pressable, StyleSheet } from 'react-native';
+import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { Image } from 'expo-image';
 import { FontAwesome } from '@expo/vector-icons';
 import { formatearEdad, obtenerIconoEdad, calcularDiasDesdeNacimiento } from '../utils/formatearEdad';
+
+// Placeholder ligero mientras la imagen decodifica
+const PLACEHOLDER = { uri: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==' };
 
 const IMAGEN_DEFAULT = 'https://via.placeholder.com/150/334155/FFFFFF?text=Foto';
 
@@ -18,6 +22,9 @@ const AnimalCard = React.memo(({ item, onEditar, onEliminar, onPress }) => {
             <Image
                 source={{ uri: item.imagen || IMAGEN_DEFAULT }}
                 style={styles.imagen}
+                contentFit="cover"
+                cachePolicy="memory-disk"
+                placeholder={PLACEHOLDER}
             />
             <View style={styles.contenido}>
                 <View style={styles.nombreRow}>
@@ -39,28 +46,35 @@ const AnimalCard = React.memo(({ item, onEditar, onEliminar, onPress }) => {
                 </View>
                 <Text style={styles.edad}>
                     <FontAwesome name={obtenerIconoEdad(diasEdad)} size={10} color="#F59E0B" /> {formatearEdad(diasEdad)}
+                    {item.raza ? ` • ${item.raza}` : ''}
                 </Text>
             </View>
-            <View style={styles.acciones}>
-                <Pressable
-                    style={styles.btnEditar}
-                    onPress={(e) => {
-                        e.stopPropagation();
-                        onEditar(item);
-                    }}
-                >
-                    <FontAwesome name="pencil" size={13} color="#10B981" />
-                </Pressable>
-                <Pressable
-                    style={styles.btnEliminar}
-                    onPress={(e) => {
-                        e.stopPropagation();
-                        onEliminar(item);
-                    }}
-                >
-                    <FontAwesome name="trash" size={13} color="#EF4444" />
-                </Pressable>
-            </View>
+            {(onEditar || onEliminar) && (
+                <View style={styles.acciones}>
+                    {onEditar && (
+                        <Pressable
+                            style={styles.btnEditar}
+                            onPress={(e) => {
+                                e.stopPropagation();
+                                onEditar(item);
+                            }}
+                        >
+                            <FontAwesome name="pencil" size={13} color="#10B981" />
+                        </Pressable>
+                    )}
+                    {onEliminar && (
+                        <Pressable
+                            style={styles.btnEliminar}
+                            onPress={(e) => {
+                                e.stopPropagation();
+                                onEliminar(item);
+                            }}
+                        >
+                            <FontAwesome name="trash" size={13} color="#EF4444" />
+                        </Pressable>
+                    )}
+                </View>
+            )}
         </Pressable>
     );
 });
@@ -77,16 +91,8 @@ const styles = StyleSheet.create({
         marginVertical: 6,
         marginHorizontal: 2,
         borderWidth: 1,
-        borderColor: '#F1F5F9',
-        // Sombras
-        shadowColor: "#0F172A",
-        shadowOffset: {
-            width: 0,
-            height: 2,
-        },
-        shadowOpacity: 0.03,
-        shadowRadius: 6,
-        elevation: 2,
+        borderColor: '#E2E8F0',
+        elevation: 0,
     },
     cardPressed: {
         opacity: 0.9,

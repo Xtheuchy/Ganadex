@@ -1,7 +1,7 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { animalIndividualServicio } from './animalIndividualService';
-import { obtenerDosisPendientes } from './tratamientoService';
+import { obtenerDosisPendientes, obtenerDosisPendientesProximas } from './tratamientoService';
 import { obtenerFechaLocal } from '../utils/dateUtils';
 
 // Configuración global del manejador de notificaciones
@@ -71,13 +71,13 @@ export const notificationService = {
     // 3. Programar notificaciones de parto
     scheduleBirthNotifications: async () => {
         try {
-            const proximosPartos = await animalIndividualServicio.obtenerProximosPartos();
-            console.log(`Encontrados ${proximosPartos.length} partos próximos para notificar.`);
+            const gestacionesActivas = await animalIndividualServicio.obtenerGestacionesActivas();
+            console.log(`Encontradas ${gestacionesActivas.length} gestaciones activas para notificar.`);
 
             const hoy = new Date();
             hoy.setHours(0, 0, 0, 0);
 
-            for (const gestacion of proximosPartos) {
+            for (const gestacion of gestacionesActivas) {
                 const fechaParto = new Date(gestacion.fecha_estimada_parto + 'T12:00:00');
                 const nombreAnimal = gestacion.animal_nombre;
 
@@ -129,27 +129,37 @@ export const notificationService = {
     // 4. Programar notificaciones de tratamientos pendientes (dos veces al día)
     scheduleTreatmentNotifications: async () => {
         try {
-            const dosisPendientes = await obtenerDosisPendientes();
+            // Obtenemos las dosis pendientes de hoy y de los próximos 7 días
+            const dosisPendientes = await obtenerDosisPendientesProximas(7);
             const fechaHoyStr = obtenerFechaLocal();
 
-            // Filtrar solo las pendientes para HOY o atrasadas
-            const urgentes = dosisPendientes.filter(d => d.fecha_programada <= fechaHoyStr);
+            console.log(`Programando notificaciones para ${dosisPendientes.length} dosis en los próximos 7 días.`);
 
-            console.log(`Programando notificaciones para ${urgentes.length} dosis urgentes.`);
-
-            for (const dosis of urgentes) {
+            for (const dosis of dosisPendientes) {
                 // Programar alertas a las 8:00 y a las 16:00
                 const horasRemind = [8, 16];
                 for (const hora of horasRemind) {
-                    const triggerDate = new Date();
-                    triggerDate.setHours(hora, 0, 0, 0);
+                    let triggerDate;
+                    let bodyText;
+
+                    if (dosis.fecha_programada <= fechaHoyStr) {
+                        // Para dosis de hoy o atrasadas, recordar hoy a las horas indicadas
+                        triggerDate = new Date();
+                        triggerDate.setHours(hora, 0, 0, 0);
+                        bodyText = `Recuerda aplicar ${dosis.medicamento} a ${dosis.animal_nombre} hoy.`;
+                    } else {
+                        // Para dosis futuras, programar para su respectiva fecha a las horas indicadas
+                        const [y, m, d] = dosis.fecha_programada.split('-').map(Number);
+                        triggerDate = new Date(y, m - 1, d, hora, 0, 0);
+                        bodyText = `Recordatorio: Hoy corresponde aplicar ${dosis.medicamento} a ${dosis.animal_nombre}.`;
+                    }
 
                     const segs = secondsUntil(triggerDate);
                     if (segs && segs > 0) {
                         await Notifications.scheduleNotificationAsync({
                             content: {
-                                title: "💊 Tratamiento Pendiente",
-                                body: `Recuerda aplicar ${dosis.medicamento} a ${dosis.animal_nombre} hoy.`,
+                                title: "💊 Tratamiento Programado",
+                                body: bodyText,
                                 data: { animalId: dosis.animal_id },
                             },
                             trigger: {
